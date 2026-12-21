@@ -1,0 +1,25 @@
+#!/usr/bin/env python3
+"""Legacy wrapper delegating to manage-asr-servers.
+
+Usage:
+  manage-llama-servers status [--json]
+  manage-llama-servers stop [target]
+  manage-llama-servers stop-others <model_id>
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+TARGET = Path(__file__).resolve().parent / "manage-asr-servers"
+
+
+def main() -> int:
+    os.execv(str(TARGET), [str(TARGET), *sys.argv[1:]])
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

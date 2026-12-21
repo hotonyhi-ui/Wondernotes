@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""Transcribe English audio with local IBM Granite Speech 5.0 2B via llama-server.
+
+Usage: transcribe-granite-english <audio-file> [output-text-file]
+
+Uses the GGUF README prompt "Transcribe this audio file.", temperature=0.
+The Granite llama-server runs on 127.0.0.1:8181 (the Qwen server uses 8180)
+and is started on first use if it is not already running.
+Recordings longer than 120s are split into 120s pieces and joined with a space.
+The text is written exactly as Granite returns it (no capitalization changes).
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import os
+import urllib.request
+import wave
+from pathlib import Path
+
+def resolve_project_root() -> Path:
+    override = os.environ.get("LECTURE_NOTES_ROOT", "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
+    current = Path(__file__).resolve().parent
+    for _ in range(8):
+        if (current / "asr-catalog.json").is_file() and (
+            (current / "build.sh").is_file() or (current / "LectureNotesApp.swift").is_file()
+        ):
+            return current
+        if current.parent == current:
+            break
+        current = current.parent
+    support = Path.home() / "Library" / "Application Support" / "Lecture Notes"
+    support.mkdir(parents=True, exist_ok=True)
+    return support
+
+ROOT = resolve_project_root()
+LLAMA_BIN = ROOT / "tools" / "llama-b13418" / "llama-server"
+MODEL_DIR = ROOT / "models" / "granite-speech-5.0-2b"
+MODEL = MODEL_DIR / "granite-speech-5.0-2b-Q8_0.gguf"
+MMPROJ = MODEL_DIR / "mmproj-model-f16.gguf"
+HOST = "127.0.0.1"
+PORT = 8181
+BASE = f"http://{HOST}:{PORT}"
+PROMPT = "Transcribe this audio file."
+MAX_TOKENS = 4096
+TEMPERATURE = 0
+CHUNK_SECONDS = 120.0
+
+
+def die(msg: str, code: int = 1) -> None:
+    print(msg, file=sys.stderr)
+    raise SystemExit(code)
+
+
+def server_ready(timeout: float = 2.0) -> bool:
+    try:
+        with urllib.request.urlopen(f"{BASE}/health", timeout=timeout) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+def touch_last_used() -> None:
+    try:
+        MODEL_DIR.mkdir(parents=True, exist_ok=True)
+        (MODEL_DIR / ".last-used").write_text(f"{time.time():.3f}\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def ensure_server() -> None:
+    if server_ready():
+        touch_last_used()
+        print("Granite llama-server already running", file=sys.stderr)
+        return
+    for path, label in ((LLAMA_BIN, "llama-server"), (MODEL, "model"), (MMPROJ, "mmproj")):
+        if not path.exists():
+            die(f"Missing {label}: {path}")
+    log_path = MODEL_DIR / "llama-server.log"
+    log_f = open(log_path, "ab", buffering=0)
+    cmd = [
+        str(LLAMA_BIN),
+        "-m", str(MODEL),
+        "--mmproj", str(MMPROJ),
+        "--host", HOST,
+        "--port", str(PORT),
+        "-c", "4096",
+        "-np", "1",
+        "--jinja",
+    ]
+    print("Starting Granite llama-server…", file=sys.stderr)
+    proc = subprocess.Popen(
+        cmd,
+        stdout=log_f,
+        stderr=subprocess.STDOUT,
+        cwd=str(ROOT),
+        start_new_session=True,
+    )
+    (MODEL_DIR / "llama-server.pid").write_text(f"{proc.pid}\n", encoding="utf-8")
+    deadline = time.time() + 180
+    while time.time() < deadline:
+        if server_ready(timeout=1.5):
+            touch_last_used()
+            print("Granite llama-server ready", file=sys.stderr)
+            return
+        time.sleep(0.5)
+    die(f"Granite llama-server did not become ready within 180s; see {log_path}")
+
+
+def to_wav16k_file(path: Path, dest: Path) -> Path:
+    cmd = ["afconvert", str(path), str(dest), "-f", "WAVE", "-d", "LEI16@16000", "-c", "1"]
+    proc = subprocess.run(cmd, capture_output=True)
+    if proc.returncode != 0:
+        die(f"afconvert failed: {proc.stderr.decode(errors='replace')}")
+    return dest
+
+
+def write_wav_chunk(src: Path, dest: Path, start_frame: int, end_frame: int) -> None:
+    with wave.open(str(src), "rb") as w:
+        rate = w.getframerate()
+        w.setpos(start_frame)
+        data = w.readframes(end_frame - start_frame)
+    with wave.open(str(dest), "wb") as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(rate)
+        out.writeframes(data)
+
+
+def transcribe_wav_bytes(wav: bytes) -> str:
+    body = {
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "input_audio", "input_audio": {"data": base64.b64encode(wav).decode("ascii"), "format": "wav"}},
+                    {"type": "text", "text": PROMPT},
+                ],
+            }
+        ],
+        "temperature": TEMPERATURE,
+        "max_tokens": MAX_TOKENS,
+    }
+    req = urllib.request.Request(
+        f"{BASE}/v1/chat/completions",
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=600) as r:
+            payload = json.load(r)
+    except urllib.error.HTTPError as e:
+        die(f"Granite llama-server HTTP {e.code}: {e.read().decode(errors='replace')}")
+    except Exception as e:
+        die(f"Granite llama-server request failed: {e}")
+    choice = payload["choices"][0]
+    if choice.get("finish_reason") == "length":
+        print("WARNING: generation stopped at max_tokens; text may be truncated", file=sys.stderr)
+    return choice["message"]["content"].strip()
+
+
+def main() -> int:
+    if len(sys.argv) < 2:
+        die("Usage: transcribe-granite-english <audio-file> [output-text-file]", 2)
+    audio = Path(sys.argv[1]).expanduser()
+    if not audio.exists():
+        die(f"Audio not found: {audio}")
+    out = Path(sys.argv[2]).expanduser() if len(sys.argv) >= 3 else audio.with_name(audio.stem + ".granite-english.txt")
+
+    ensure_server()
+    with tempfile.TemporaryDirectory(prefix="granite-asr-") as tmp:
+        tmp_path = Path(tmp)
+        wav_path = tmp_path / "full.wav"
+        to_wav16k_file(audio, wav_path)
+        with wave.open(str(wav_path), "rb") as w:
+            rate, frames = w.getframerate(), w.getnframes()
+        chunk_frames = int(CHUNK_SECONDS * rate)
+        ranges = [(s, min(frames, s + chunk_frames)) for s in range(0, max(frames, 1), chunk_frames)]
+        print(f"duration={frames / float(rate):.2f}s chunks={len(ranges)}", file=sys.stderr)
+        parts: list[str] = []
+        for i, (start, end) in enumerate(ranges):
+            chunk_path = tmp_path / f"chunk-{i}.wav"
+            write_wav_chunk(wav_path, chunk_path, start, end)
+            text = transcribe_wav_bytes(chunk_path.read_bytes())
+            if text:
+                parts.append(text)
+        text = " ".join(parts).strip()
+        if not text:
+            text = "(no speech recognized)"
+
+    out.write_text(text + "\n", encoding="utf-8")
+    touch_last_used()
+    print(text)
+    print(f"Saved transcript: {out}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

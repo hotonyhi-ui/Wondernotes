@@ -1,0 +1,286 @@
+#!/usr/bin/env python3
+"""Transcribe audio with local Qwen3-ASR Cantonese-HK via llama-server.
+
+Usage: transcribe-qwen-cantonese-hk <audio-file> [output-text-file]
+
+Forces language=Cantonese via assistant prefill, temperature=0, and a high
+max_tokens budget. Clips longer than ~30s are split first (koelony guidance:
+"Clips up to about 30 seconds were tested. Split longer recordings first.").
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import os
+import urllib.request
+import wave
+from pathlib import Path
+from shutil import which
+
+def resolve_project_root() -> Path:
+    override = os.environ.get("LECTURE_NOTES_ROOT", "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
+    current = Path(__file__).resolve().parent
+    for _ in range(8):
+        if (current / "asr-catalog.json").is_file() and (
+            (current / "build.sh").is_file() or (current / "LectureNotesApp.swift").is_file()
+        ):
+            return current
+        if current.parent == current:
+            break
+        current = current.parent
+    support = Path.home() / "Library" / "Application Support" / "Lecture Notes"
+    support.mkdir(parents=True, exist_ok=True)
+    return support
+
+ROOT = resolve_project_root()
+LLAMA_BIN = ROOT / "tools" / "llama-b13418" / "llama-server"
+MODEL_DIR = ROOT / "models" / "qwen3-asr-cantonese-hk"
+MODEL = MODEL_DIR / "Qwen3-ASR-1.7B-Cantonese-HK.Q6_K_H.gguf"
+MMPROJ = MODEL_DIR / "Qwen3-ASR-1.7B-Cantonese-HK.mmproj-Q8_0.gguf"
+HOST = "127.0.0.1"
+PORT = 8180
+BASE = f"http://{HOST}:{PORT}"
+ASR_MARKER = "<asr_text>"
+# Official koelony example uses 512; keep headroom for dense speech after chunking.
+MAX_TOKENS = 4096
+TEMPERATURE = 0
+LANGUAGE = "Cantonese"
+# koelony README: tested up to ~30s; split longer recordings.
+CHUNK_SECONDS = 30.0
+
+
+def die(msg: str, code: int = 1) -> None:
+    print(msg, file=sys.stderr)
+    raise SystemExit(code)
+
+
+def server_ready(timeout: float = 2.0) -> bool:
+    try:
+        with urllib.request.urlopen(f"{BASE}/health", timeout=timeout) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+def touch_last_used() -> None:
+    try:
+        MODEL_DIR.mkdir(parents=True, exist_ok=True)
+        (MODEL_DIR / ".last-used").write_text(f"{time.time():.3f}\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def ensure_server() -> None:
+    if server_ready():
+        touch_last_used()
+        print("llama-server already running", file=sys.stderr)
+        return
+    for path, label in ((LLAMA_BIN, "llama-server"), (MODEL, "model"), (MMPROJ, "mmproj")):
+        if not path.exists():
+            die(f"Missing {label}: {path}")
+    log_path = MODEL_DIR / "llama-server.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_f = open(log_path, "ab", buffering=0)
+    cmd = [
+        str(LLAMA_BIN),
+        "-m", str(MODEL),
+        "--mmproj", str(MMPROJ),
+        "--host", HOST,
+        "--port", str(PORT),
+        "-c", "4096",
+        "-np", "1",
+        "--jinja",
+    ]
+    print("Starting llama-server…", file=sys.stderr)
+    proc = subprocess.Popen(
+        cmd,
+        stdout=log_f,
+        stderr=subprocess.STDOUT,
+        cwd=str(ROOT),
+        start_new_session=True,
+    )
+    (MODEL_DIR / "llama-server.pid").write_text(f"{proc.pid}\n", encoding="utf-8")
+    deadline = time.time() + 180
+    while time.time() < deadline:
+        if server_ready(timeout=1.5):
+            touch_last_used()
+            print("llama-server ready", file=sys.stderr)
+            return
+        time.sleep(1.0)
+    die(f"llama-server did not become ready within 180s; see {log_path}")
+
+
+def to_wav16k_file(path: Path, dest: Path) -> Path:
+    """Decode any audio to 16 kHz mono 16-bit WAV on disk."""
+    ffmpeg = None
+    for candidate in ("/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"):
+        if Path(candidate).exists():
+            ffmpeg = candidate
+            break
+    if ffmpeg is None:
+        ffmpeg = which("ffmpeg")
+    if ffmpeg:
+        cmd = [
+            ffmpeg, "-nostdin", "-y", "-loglevel", "error",
+            "-i", str(path), "-ac", "1", "-ar", "16000", "-f", "wav", str(dest),
+        ]
+        proc = subprocess.run(cmd, capture_output=True)
+        if proc.returncode != 0:
+            die(f"ffmpeg failed: {proc.stderr.decode(errors='replace')}")
+        return dest
+    cmd = [
+        "afconvert", str(path), str(dest),
+        "-f", "WAVE", "-d", "LEI16@16000", "-c", "1",
+    ]
+    proc = subprocess.run(cmd, capture_output=True)
+    if proc.returncode != 0:
+        die(f"afconvert failed: {proc.stderr.decode(errors='replace')}")
+    return dest
+
+
+def wav_duration_and_rate(path: Path) -> tuple[float, int, int]:
+    with wave.open(str(path), "rb") as w:
+        rate = w.getframerate()
+        frames = w.getnframes()
+        return frames / float(rate), rate, frames
+
+
+def write_wav_chunk(src: Path, dest: Path, start_frame: int, end_frame: int) -> None:
+    with wave.open(str(src), "rb") as w:
+        assert w.getsampwidth() == 2 and w.getnchannels() == 1
+        rate = w.getframerate()
+        w.setpos(start_frame)
+        data = w.readframes(end_frame - start_frame)
+    with wave.open(str(dest), "wb") as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(rate)
+        out.writeframes(data)
+
+
+def iter_chunk_ranges(total_frames: int, rate: int, chunk_seconds: float) -> list[tuple[int, int]]:
+    chunk_frames = max(1, int(chunk_seconds * rate))
+    if total_frames <= chunk_frames:
+        return [(0, total_frames)]
+    ranges: list[tuple[int, int]] = []
+    start = 0
+    while start < total_frames:
+        end = min(total_frames, start + chunk_frames)
+        ranges.append((start, end))
+        start = end
+    return ranges
+
+
+def transcribe_wav_bytes(wav: bytes) -> tuple[str, str | None, dict | None]:
+    body = {
+        "messages": [
+            {"role": "system", "content": ""},
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "input_audio",
+                        "input_audio": {
+                            "data": base64.b64encode(wav).decode("ascii"),
+                            "format": "wav",
+                        },
+                    }
+                ],
+            },
+            {"role": "assistant", "content": f"language {LANGUAGE}{ASR_MARKER}"},
+        ],
+        "temperature": TEMPERATURE,
+        "max_tokens": MAX_TOKENS,
+    }
+    req = urllib.request.Request(
+        f"{BASE}/v1/chat/completions",
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=600) as r:
+            payload = json.load(r)
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode(errors="replace")
+        die(f"llama-server HTTP {e.code}: {detail}")
+    except Exception as e:
+        die(f"llama-server request failed: {e}")
+
+    raw = payload["choices"][0]["message"]["content"]
+    if ASR_MARKER in raw:
+        text = raw.split(ASR_MARKER, 1)[1]
+    else:
+        text = raw
+    text = text.strip()
+    finish = payload["choices"][0].get("finish_reason")
+    usage = payload.get("usage")
+    return text, finish, usage
+
+
+def main() -> int:
+    if len(sys.argv) < 2:
+        die("Usage: transcribe-qwen-cantonese-hk <audio-file> [output-text-file]", 2)
+    audio = Path(sys.argv[1]).expanduser()
+    if not audio.exists():
+        die(f"Audio not found: {audio}")
+    if len(sys.argv) >= 3:
+        out = Path(sys.argv[2]).expanduser()
+    else:
+        out = audio.with_name(audio.stem + ".qwen-cantonese-hk-app.txt")
+
+    ensure_server()
+    with tempfile.TemporaryDirectory(prefix="qwen-asr-") as tmp:
+        tmp_path = Path(tmp)
+        wav_path = tmp_path / "full.wav"
+        print(f"Decoding {audio}…", file=sys.stderr)
+        to_wav16k_file(audio, wav_path)
+        duration, rate, frames = wav_duration_and_rate(wav_path)
+        ranges = iter_chunk_ranges(frames, rate, CHUNK_SECONDS)
+        print(
+            f"duration={duration:.2f}s rate={rate}; chunks={len(ranges)} "
+            f"(chunk_seconds={CHUNK_SECONDS}, language={LANGUAGE}, max_tokens={MAX_TOKENS})",
+            file=sys.stderr,
+        )
+        parts: list[str] = []
+        for i, (start, end) in enumerate(ranges):
+            chunk_path = tmp_path / f"chunk-{i}.wav"
+            write_wav_chunk(wav_path, chunk_path, start, end)
+            wav = chunk_path.read_bytes()
+            print(
+                f"chunk {i+1}/{len(ranges)} frames {start}-{end} "
+                f"({(end-start)/rate:.1f}s) WAV bytes={len(wav)}…",
+                file=sys.stderr,
+            )
+            text, finish, usage = transcribe_wav_bytes(wav)
+            print(f"chunk {i+1} finish_reason={finish} usage={usage}", file=sys.stderr)
+            if finish == "length":
+                print(
+                    "WARNING: generation stopped at max_tokens; chunk may be truncated",
+                    file=sys.stderr,
+                )
+            if text:
+                parts.append(text)
+        text = "".join(parts).strip()
+        if not text:
+            text = "(no speech recognized)"
+
+    if not text.endswith("\n"):
+        text = text + "\n"
+    out.write_text(text, encoding="utf-8")
+    touch_last_used()
+    print(text.rstrip("\n"))
+    print(f"Saved transcript: {out}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

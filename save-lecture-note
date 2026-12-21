@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""Save one lecture note in the notes folder.
+
+Usage:
+  save-lecture-note <summary-markdown> <transcript-text> [title] [--notes <notes-file>] [--vault <dir>]
+
+Writes <vault>/<sanitized-title>.md when a non-empty title
+is given, or <vault>/lecture-<recording-date-time>.md
+otherwise (defaults to ~/Documents/Lecture Notes).
+Layout: summary first, optional My notes section if --notes is non-empty,
+transcript under a Transcript heading, then [[transcript and summary]] on its
+own line.
+
+Never overwrites. For a titled note, if <title>.md already exists, writes
+<title> 2.md, <title> 3.md, and so on using exclusive create. For an untitled
+note, if the recording-named note already exists, writes a new note named with
+the current date and time instead. Never writes into Lectures/.
+"""
+import re
+import sys
+from datetime import datetime
+from pathlib import Path
+
+VAULT = Path.home() / "Documents" / "Lecture Notes"
+USAGE = "Usage: save-lecture-note <summary-markdown> <transcript-text> [title] [--notes <notes-file>] [--vault <dir>]"
+STAMP = re.compile(r"lecture-(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})")
+INVALID_FILENAME_CHARS = re.compile(r'[/\\:<>\"|?*\x00-\x1f\x7f-\x9f]')
+WHITESPACE = re.compile(r"\s+")
+MAX_TITLE_CHARS = 150
+MAX_TITLE_BYTES = 220
+
+
+def die(msg, code=1):
+    print(msg, file=sys.stderr)
+    sys.exit(code)
+
+
+def stamp_from(path: Path):
+    m = STAMP.search(path.name)
+    return m.group(1) if m else None
+
+
+def sanitize_title(raw: str) -> str:
+    cleaned = INVALID_FILENAME_CHARS.sub(" ", raw)
+    cleaned = WHITESPACE.sub(" ", cleaned).strip()
+    cleaned = cleaned.lstrip(". ").rstrip(". ")
+    cleaned = cleaned[:MAX_TITLE_CHARS]
+    while len(cleaned.encode("utf-8")) > MAX_TITLE_BYTES:
+        cleaned = cleaned[:-1]
+    cleaned = cleaned.rstrip(". ")
+    return cleaned
+
+
+def parse_args(argv):
+    positional = []
+    notes_path = None
+    vault_dir = VAULT
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--notes":
+            if i + 1 >= len(argv):
+                die(USAGE, 2)
+            notes_path = Path(argv[i + 1])
+            i += 2
+        elif arg == "--vault":
+            if i + 1 >= len(argv):
+                die(USAGE, 2)
+            vault_dir = Path(argv[i + 1])
+            i += 2
+        else:
+            positional.append(arg)
+            i += 1
+    if len(positional) not in (2, 3):
+        die(USAGE, 2)
+    summary_path = Path(positional[0])
+    transcript_path = Path(positional[1])
+    raw_title = positional[2] if len(positional) == 3 else ""
+    return summary_path, transcript_path, raw_title, notes_path, vault_dir
+
+
+def build_note_body(summary: str, transcript: str, notes: str = "") -> str:
+    if notes.strip():
+        return (
+            summary.rstrip()
+            + "\n\n# My notes\n"
+            + notes.strip()
+            + "\n\n# Transcript\n"
+            + transcript.strip()
+            + "\n\n\n[[transcript and summary]]\n"
+        )
+    return (
+        summary.rstrip()
+        + "\n\n# Transcript\n"
+        + transcript.strip()
+        + "\n\n\n[[transcript and summary]]\n"
+    )
+
+
+def main():
+    summary_path, transcript_path, raw_title, notes_path, vault_dir = parse_args(sys.argv[1:])
+    try:
+        vault_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        die(f"Notes folder is missing: {vault_dir}", 3)
+    if not vault_dir.is_dir():
+        die(f"Notes folder is missing: {vault_dir}", 3)
+    if not summary_path.is_file():
+        die(f"Summary file is missing: {summary_path}", 3)
+    if not transcript_path.is_file():
+        die(f"Transcript file is missing: {transcript_path}", 3)
+
+    title = sanitize_title(raw_title)
+    stamp = None
+    if not title:
+        stamp = stamp_from(summary_path) or stamp_from(transcript_path)
+        if not stamp:
+            die("Could not read a recording date and time from the input file names.", 3)
+
+    summary = summary_path.read_text(encoding="utf-8")
+    transcript = transcript_path.read_text(encoding="utf-8")
+    notes = ""
+    if notes_path is not None and notes_path.is_file():
+        notes = notes_path.read_text(encoding="utf-8")
+    body = build_note_body(summary, transcript, notes)
+
+    if title:
+        n = 1
+        while True:
+            name = f"{title}.md" if n == 1 else f"{title} {n}.md"
+            dest = vault_dir / name
+            try:
+                with dest.open("x", encoding="utf-8") as f:
+                    f.write(body)
+                break
+            except FileExistsError:
+                n += 1
+        print(dest)
+        return
+
+    dest = vault_dir / f"lecture-{stamp}.md"
+    if dest.exists():
+        alt = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+        dest = vault_dir / f"lecture-{alt}.md"
+        if dest.exists():
+            die(f"Would overwrite an existing note: {dest}", 4)
+        print(f"Recording-named note already exists; using a different timestamp: {dest.name}")
+
+    try:
+        with dest.open("x", encoding="utf-8") as f:
+            f.write(body)
+    except FileExistsError:
+        die(f"Would overwrite an existing note: {dest}", 4)
+    print(dest)
+
+
+if __name__ == "__main__":
+    main()

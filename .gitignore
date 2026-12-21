@@ -1,0 +1,66 @@
+# Private signing material - NEVER commit
+signing/
+
+# Large local binaries, models, and audio
+models/
+tools/
+recordings/
+
+# Built artifacts
+Lecture Notes.app/
+lecture-notes-app
+lecture-recorder
+transcribe-recording
+summarize-transcript
+LocaleProbe
+DerivedData/
+build/
+.build/
+.swiftpm/
+xcuserdata/
+*.xcodeproj/xcuserdata/
+*.xcodeproj/project.xcworkspace/xcuserdata/
+*.xcworkspace/xcuserdata/
+*.dSYM
+*.dSYM.zip
+*.ipa
+.DS_Store
+
+# Secrets and signing files
+.env
+.env.*
+*.p12
+*.cer
+*.key
+*.pem
+*.mobileprovision
+*.provisionprofile
+ExportOptions.plist
+
+# Release archives
+dist/
+release/
+*.zip
+*.dmg
+*.pkg
+
+# Local caches, logs, and scratch work
+__pycache__/
+*.pyc
+*.log
+.superdesign/
+.superdesign/tmp/
+app-build-backup/
+live-build/
+pause-build/
+pause-shortcut-build/
+title-box-build/
+title-box-proof/
+granite-english-build/
+granite-test/
+icon-work/
+1st_try/
+title-box-proof/
+docs/superpowers/
+lecture-notes-app-pre-qwen-mixed
+/lecture-notes-*.png

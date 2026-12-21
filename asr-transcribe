@@ -1,0 +1,1267 @@
+#!/usr/bin/env python3
+"""Unified ASR transcription CLI driven by asr-catalog.json.
+
+Usage:
+  asr-transcribe <audio-file> <output-txt> --model <model-id> --locale <locale-id>
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import fcntl
+import hashlib
+import json
+import mimetypes
+import os
+import secrets
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+import wave
+from pathlib import Path
+from typing import Any
+
+def _looks_like_checkout(path: Path) -> bool:
+    return (path / "asr-catalog.json").is_file() and (
+        (path / "build.sh").is_file() or (path / "LectureNotesApp.swift").is_file()
+    )
+
+
+def resolve_project_root() -> Path:
+    override = os.environ.get("LECTURE_NOTES_ROOT", "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
+
+    starts = [Path(__file__).resolve().parent, Path.cwd()]
+    for start in starts:
+        current = start
+        for _ in range(8):
+            if _looks_like_checkout(current):
+                return current
+            if current.parent == current:
+                break
+            current = current.parent
+
+    support = Path.home() / "Library" / "Application Support" / "Lecture Notes"
+    support.mkdir(parents=True, exist_ok=True)
+    return support
+
+
+ROOT = resolve_project_root()
+SCRIPT_DIR = Path(__file__).resolve().parent
+CATALOG_PATH = SCRIPT_DIR / "asr-catalog.json"
+if not CATALOG_PATH.is_file():
+    CATALOG_PATH = ROOT / "asr-catalog.json"
+MODELS_DIR = ROOT / "models"
+LOCK_PATH = MODELS_DIR / ".asr-server.lock"
+LLAMA_BIN = ROOT / "tools" / "llama-b13418" / "llama-server"
+WHISPER_BIN = ROOT / "tools" / "whisper" / "whisper-transcribe"
+MANAGE_SERVERS_BIN = SCRIPT_DIR / "manage-asr-servers"
+if not MANAGE_SERVERS_BIN.is_file():
+    MANAGE_SERVERS_BIN = ROOT / "manage-asr-servers"
+
+OPENAI_BASE_URL = "https://api.openai.com"
+COHERE_BASE_URL = "https://api.cohere.com"
+ELEVENLABS_BASE_URL = "https://api.elevenlabs.io"
+GEMINI_API_BASE_URL = "https://generativelanguage.googleapis.com"
+
+OPENAI_DIRECT_UPLOAD_MAX_BYTES = 20 * 1024 * 1024
+OPENAI_CHUNK_TARGET_BYTES = 18 * 1024 * 1024
+GEMINI_INLINE_MAX_BYTES = 15 * 1024 * 1024
+
+OPENAI_SUPPORTED_EXTS = {".flac", ".mp3", ".mp4", ".mpeg", ".mpga", ".m4a", ".ogg", ".wav", ".webm"}
+
+GRANITE_PROMPT = "Transcribe this audio file."
+ASR_MARKER = "<asr_text>"
+MAX_TOKENS = 4096
+TEMPERATURE = 0
+SERVER_READY_TIMEOUT = 180.0
+HTTP_TIMEOUT = 600.0
+WS_IDLE_TIMEOUT = 60.0
+WS_FRAME_SAMPLES = 8000  # 0.5s at 16 kHz (16000 bytes PCM16)
+WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+CJK_LOCALES = {"yue_HK", "zh_TW", "zh_CN", "ja_JP"}
+
+
+class ASRError(RuntimeError):
+    """Domain error with secret-scrubbed message."""
+
+
+def redact_secret(text: str, secret: str | None) -> str:
+    if not text:
+        return text
+    if secret and len(secret) >= 4:
+        return text.replace(secret, "[REDACTED]")
+    return text
+
+
+def die(msg: str, code: int = 1, secret: str | None = None) -> None:
+    print(redact_secret(msg, secret), file=sys.stderr)
+    raise SystemExit(code)
+
+
+def load_catalog(catalog_path: Path = CATALOG_PATH) -> dict[str, Any]:
+    data = json.loads(catalog_path.read_text(encoding="utf-8"))
+    custom_path = catalog_path.with_name("custom-asr-models.json")
+    if custom_path.is_file():
+        try:
+            custom_data = json.loads(custom_path.read_text(encoding="utf-8"))
+            existing_ids = {m.get("id") for m in data.get("models", [])}
+            for model in custom_data.get("models", []):
+                mid = model.get("id")
+                if mid and mid not in existing_ids:
+                    data.setdefault("models", []).append(model)
+                    existing_ids.add(mid)
+        except Exception:
+            pass
+    return data
+
+
+def find_model(catalog: dict[str, Any], model_id: str) -> dict[str, Any]:
+    for model in catalog.get("models", []):
+        if model.get("id") == model_id:
+            return model
+    raise ASRError(f"Unknown model id in catalog: {model_id}")
+
+
+def normalize_locale(catalog: dict[str, Any], locale_id: str) -> dict[str, Any]:
+    """Resolve locale_id via catalog id + legacyAliases (with case/separator fallback)."""
+    raw = (locale_id or "auto").strip()
+    languages = catalog.get("languages", [])
+
+    # Exact match on id or legacyAliases.
+    for lang in languages:
+        if raw == lang.get("id"):
+            return lang
+    for lang in languages:
+        if raw in (lang.get("legacyAliases") or []):
+            return lang
+
+    # Case-insensitive & hyphen/underscore-normalized match.
+    norm = raw.lower().replace("-", "_")
+    for lang in languages:
+        cand_id = str(lang.get("id") or "").lower().replace("-", "_")
+        if norm == cand_id:
+            return lang
+        for alias in lang.get("legacyAliases") or []:
+            if norm == str(alias).lower().replace("-", "_"):
+                return lang
+
+    # Fallback: match bare ISO code if unambiguous.
+    for lang in languages:
+        if norm == str(lang.get("isoCode") or "").lower():
+            return lang
+
+    raise ASRError(f"Unknown locale id in catalog: {locale_id}")
+
+
+def find_ffmpeg() -> str | None:
+    for candidate in ("/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"):
+        if Path(candidate).exists():
+            return candidate
+    return shutil.which("ffmpeg")
+
+
+def to_wav16k_file(src: Path, dest: Path) -> Path:
+    """Decode any audio file to 16 kHz mono 16-bit PCM WAV using afconvert (ffmpeg fallback)."""
+    afconvert = shutil.which("afconvert") or "/usr/bin/afconvert"
+    af_err = ""
+    if Path(afconvert).exists():
+        cmd = [afconvert, str(src), str(dest), "-f", "WAVE", "-d", "LEI16@16000", "-c", "1"]
+        proc = subprocess.run(cmd, capture_output=True)
+        if proc.returncode == 0 and dest.is_file() and dest.stat().st_size > 44:
+            return dest
+        af_err = proc.stderr.decode(errors="replace").strip()
+
+    ffmpeg = find_ffmpeg()
+    if ffmpeg:
+        cmd = [
+            ffmpeg, "-nostdin", "-y", "-loglevel", "error",
+            "-i", str(src), "-ac", "1", "-ar", "16000", "-f", "wav", str(dest),
+        ]
+        proc = subprocess.run(cmd, capture_output=True)
+        if proc.returncode == 0 and dest.is_file() and dest.stat().st_size > 44:
+            return dest
+        ff_err = proc.stderr.decode(errors="replace").strip()
+        raise ASRError(f"Audio conversion failed (afconvert: {af_err}; ffmpeg: {ff_err})")
+
+    raise ASRError(f"afconvert failed: {af_err or 'afconvert not found'}")
+
+
+def write_wav_chunk(src: Path, dest: Path, start_frame: int, end_frame: int) -> None:
+    with wave.open(str(src), "rb") as w:
+        rate = w.getframerate()
+        channels = w.getnchannels()
+        sampwidth = w.getsampwidth()
+        w.setpos(start_frame)
+        data = w.readframes(end_frame - start_frame)
+    with wave.open(str(dest), "wb") as out:
+        out.setnchannels(channels)
+        out.setsampwidth(sampwidth)
+        out.setframerate(rate)
+        out.writeframes(data)
+
+
+def iter_chunk_ranges(total_frames: int, rate: int, chunk_seconds: float) -> list[tuple[int, int]]:
+    chunk_frames = max(1, int(chunk_seconds * rate))
+    if total_frames <= chunk_frames:
+        return [(0, total_frames)]
+    ranges: list[tuple[int, int]] = []
+    start = 0
+    while start < total_frames:
+        end = min(total_frames, start + chunk_frames)
+        ranges.append((start, end))
+        start = end
+    return ranges
+
+
+def split_wav_by_bytes(wav_path: Path, tmp_dir: Path, max_data_bytes: int = OPENAI_CHUNK_TARGET_BYTES) -> list[Path]:
+    """Split a PCM WAV into chunks each under max_data_bytes of audio payload."""
+    with wave.open(str(wav_path), "rb") as w:
+        rate = w.getframerate()
+        channels = w.getnchannels()
+        sampwidth = w.getsampwidth()
+        total_frames = w.getnframes()
+
+    frame_bytes = max(1, channels * sampwidth)
+    # Leave room for WAV header (44 bytes).
+    chunk_frames = max(1, (max_data_bytes - 44) // frame_bytes)
+    if total_frames <= chunk_frames:
+        return [wav_path]
+
+    paths: list[Path] = []
+    idx = 0
+    start = 0
+    while start < total_frames:
+        end = min(total_frames, start + chunk_frames)
+        chunk_path = tmp_dir / f"upload-chunk-{idx}.wav"
+        write_wav_chunk(wav_path, chunk_path, start, end)
+        paths.append(chunk_path)
+        idx += 1
+        start = end
+    return paths
+
+
+def _server_ready(port: int, timeout: float = 1.5) -> bool:
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=timeout) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+def _touch_last_used(model_dir: Path) -> None:
+    try:
+        model_dir.mkdir(parents=True, exist_ok=True)
+        (model_dir / ".last-used").write_text(f"{time.time():.3f}\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _resolve_model_files(model: dict[str, Any]) -> tuple[Path, Path, Path | None]:
+    model_dir_name = model.get("modelDir") or model["id"]
+    model_dir = MODELS_DIR / model_dir_name
+    model_path: Path | None = None
+    mmproj_path: Path | None = None
+    for f in model.get("files") or []:
+        role = f.get("role")
+        filename = f.get("filename")
+        if not filename:
+            continue
+        p = model_dir / filename
+        if role == "model":
+            model_path = p
+        elif role == "mmproj":
+            mmproj_path = p
+    if model_path is None:
+        raise ASRError(f"Catalog model {model['id']} is missing a 'model' file entry.")
+    return model_dir, model_path, mmproj_path
+
+
+def _stop_other_servers(keep_model_id: str) -> None:
+    if not MANAGE_SERVERS_BIN.exists():
+        return
+    proc = subprocess.run(
+        [str(MANAGE_SERVERS_BIN), "stop-others", keep_model_id],
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        detail = proc.stderr.strip() or proc.stdout.strip()
+        print(f"WARNING: stop-others returned {proc.returncode}: {detail}", file=sys.stderr)
+    elif proc.stdout.strip() and "No other servers" not in proc.stdout:
+        print(proc.stdout.strip(), file=sys.stderr)
+
+
+def _acquire_server_lock() -> Any:
+    MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    lock_f = open(LOCK_PATH, "a+", encoding="utf-8")
+    fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
+    return lock_f
+
+
+def _release_server_lock(lock_f: Any) -> None:
+    try:
+        fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
+    finally:
+        lock_f.close()
+
+
+def ensure_llama_server(model: dict[str, Any]) -> tuple[Path, int]:
+    """Ensure only this model's llama-server is running under flock."""
+    model_id = model["id"]
+    port = int(model["port"])
+    model_dir, model_path, mmproj_path = _resolve_model_files(model)
+
+    lock_f = _acquire_server_lock()
+    try:
+        _stop_other_servers(model_id)
+
+        if _server_ready(port):
+            _touch_last_used(model_dir)
+            print(f"{model.get('name', model_id)} llama-server already running on port {port}", file=sys.stderr)
+            return model_dir, port
+
+        if not LLAMA_BIN.exists():
+            raise ASRError(f"Missing llama-server binary: {LLAMA_BIN}")
+        if not model_path.is_file():
+            raise ASRError(f"Missing model file: {model_path}. Download it from Settings first.")
+        if mmproj_path is not None and not mmproj_path.is_file():
+            raise ASRError(f"Missing mmproj file: {mmproj_path}. Download it from Settings first.")
+
+        model_dir.mkdir(parents=True, exist_ok=True)
+        log_path = model_dir / "llama-server.log"
+        log_f = open(log_path, "ab", buffering=0)
+        cmd = [
+            str(LLAMA_BIN),
+            "-m", str(model_path),
+        ]
+        if mmproj_path is not None:
+            cmd.extend(["--mmproj", str(mmproj_path)])
+        cmd.extend([
+            "--host", "127.0.0.1",
+            "--port", str(port),
+            "-c", "4096",
+            "-np", "1",
+            "--jinja",
+        ])
+
+        print(f"Starting {model.get('name', model_id)} llama-server on port {port}…", file=sys.stderr)
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdout=log_f,
+                stderr=subprocess.STDOUT,
+                cwd=str(ROOT),
+                start_new_session=True,
+            )
+        finally:
+            log_f.close()
+
+        (model_dir / "llama-server.pid").write_text(f"{proc.pid}\n", encoding="utf-8")
+
+        deadline = time.monotonic() + SERVER_READY_TIMEOUT
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                raise ASRError(
+                    f"{model.get('name', model_id)} llama-server exited early (code {proc.returncode}); see {log_path}"
+                )
+            if _server_ready(port, timeout=1.5):
+                _touch_last_used(model_dir)
+                print(f"{model.get('name', model_id)} llama-server ready on port {port}", file=sys.stderr)
+                return model_dir, port
+            time.sleep(0.5)
+
+        raise ASRError(
+            f"{model.get('name', model_id)} llama-server did not become ready within {int(SERVER_READY_TIMEOUT)}s; see {log_path}"
+        )
+    finally:
+        _release_server_lock(lock_f)
+
+
+def _join_chunks(parts: list[str], locale_id: str) -> str:
+    cleaned = [p.strip() for p in parts if p and p.strip()]
+    if not cleaned:
+        return ""
+    if locale_id in CJK_LOCALES:
+        return "".join(cleaned).strip()
+    if locale_id == "auto":
+        out = cleaned[0]
+        for nxt in cleaned[1:]:
+            if out and nxt and out[-1].isascii() and nxt[0].isascii() and (out[-1].isalnum() or out[-1] in ".,;:!?") and nxt[0].isalnum():
+                out += " " + nxt
+            elif out and nxt and out[-1].isascii() and nxt[0].isascii():
+                out += " " + nxt
+            else:
+                out += nxt
+        return out.strip()
+    return " ".join(cleaned).strip()
+
+
+def _transcribe_llama_chat_chunk(
+    port: int,
+    wav_bytes: bytes,
+    prompt_style: str,
+    qwen_name: str | None,
+) -> str:
+    b64_audio = base64.b64encode(wav_bytes).decode("ascii")
+    if prompt_style == "granite":
+        messages: list[dict[str, Any]] = [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "input_audio", "input_audio": {"data": b64_audio, "format": "wav"}},
+                    {"type": "text", "text": GRANITE_PROMPT},
+                ],
+            }
+        ]
+    elif prompt_style == "qwen_asr":
+        messages = [
+            {"role": "system", "content": ""},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "input_audio", "input_audio": {"data": b64_audio, "format": "wav"}},
+                ],
+            },
+        ]
+        if qwen_name:
+            messages.append({"role": "assistant", "content": f"language {qwen_name}{ASR_MARKER}"})
+    else:
+        raise ASRError(f"Unsupported llama_chat promptStyle: {prompt_style}")
+
+    body = {
+        "messages": messages,
+        "temperature": TEMPERATURE,
+        "max_tokens": MAX_TOKENS,
+    }
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/v1/chat/completions",
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as r:
+            payload = json.load(r)
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode(errors="replace")
+        raise ASRError(f"llama-server HTTP {e.code}: {detail}") from None
+    except Exception as e:
+        raise ASRError(f"llama-server request failed: {e}") from None
+
+    choice = payload["choices"][0]
+    if choice.get("finish_reason") == "length":
+        print("WARNING: generation stopped at max_tokens; chunk may be truncated", file=sys.stderr)
+    raw = str(choice["message"].get("content") or "")
+    if prompt_style == "qwen_asr" and ASR_MARKER in raw:
+        raw = raw.split(ASR_MARKER, 1)[1]
+    return raw.strip()
+
+
+def _write_segments_sidecar(output_path: Path, segments: list[dict[str, Any]]) -> None:
+    if not segments:
+        return
+    sidecar = Path(str(output_path) + ".segments.json")
+    try:
+        sidecar.parent.mkdir(parents=True, exist_ok=True)
+        sidecar.write_text(json.dumps(segments, ensure_ascii=False), encoding="utf-8")
+    except Exception as e:
+        print(f"WARNING: failed to write segments sidecar: {e}", file=sys.stderr)
+
+
+def run_llama_chat(
+    audio_path: Path,
+    model: dict[str, Any],
+    locale: dict[str, Any],
+    segments_out: list[dict[str, Any]] | None = None,
+) -> str:
+    model_dir, port = ensure_llama_server(model)
+    prompt_style = str(model.get("promptStyle") or "")
+    default_chunk = 30.0 if prompt_style == "qwen_asr" else 120.0
+    chunk_seconds = float(model.get("chunkSeconds") or default_chunk)
+    qwen_name = locale.get("qwenName")
+
+    with tempfile.TemporaryDirectory(prefix="asr-llama-") as tmp:
+        tmp_path = Path(tmp)
+        wav_path = tmp_path / "full.wav"
+        to_wav16k_file(audio_path, wav_path)
+        with wave.open(str(wav_path), "rb") as w:
+            rate, frames = w.getframerate(), w.getnframes()
+        ranges = iter_chunk_ranges(frames, rate, chunk_seconds)
+        print(f"duration={frames / float(rate):.2f}s chunks={len(ranges)} model={model['id']} locale={locale['id']}", file=sys.stderr)
+        parts: list[str] = []
+        for i, (start, end) in enumerate(ranges):
+            chunk_path = tmp_path / f"chunk-{i}.wav"
+            write_wav_chunk(wav_path, chunk_path, start, end)
+            text = _transcribe_llama_chat_chunk(port, chunk_path.read_bytes(), prompt_style, qwen_name)
+            if text:
+                parts.append(text)
+                if segments_out is not None and rate > 0:
+                    segments_out.append({
+                        "start": round(start / float(rate), 3),
+                        "end": round(end / float(rate), 3),
+                        "text": text,
+                    })
+    _touch_last_used(model_dir)
+    return _join_chunks(parts, str(locale["id"]))
+
+
+class _LocalWebSocket:
+    """Minimal stdlib RFC 6455 client for localhost ws:// connections."""
+
+    def __init__(self, host: str, port: int, path: str, timeout: float = 30.0) -> None:
+        self.sock = socket.create_connection((host, port), timeout=timeout)
+        self.sock.settimeout(timeout)
+        self.buf = bytearray()
+        self._handshake(host, port, path)
+
+    def _handshake(self, host: str, port: int, path: str) -> None:
+        key = base64.b64encode(os.urandom(16)).decode("ascii")
+        expected = base64.b64encode(hashlib.sha1((key + WS_GUID).encode("ascii")).digest()).decode("ascii")
+        req = (
+            f"GET {path} HTTP/1.1\r\n"
+            f"Host: {host}:{port}\r\n"
+            "Upgrade: websocket\r\n"
+            "Connection: Upgrade\r\n"
+            f"Sec-WebSocket-Key: {key}\r\n"
+            "Sec-WebSocket-Version: 13\r\n"
+            "\r\n"
+        )
+        self.sock.sendall(req.encode("ascii"))
+
+        while b"\r\n\r\n" not in self.buf:
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise ASRError("WebSocket handshake closed unexpectedly.")
+            self.buf.extend(chunk)
+
+        head_end = self.buf.index(b"\r\n\r\n") + 4
+        head = bytes(self.buf[:head_end]).decode("latin1")
+        del self.buf[:head_end]
+
+        lines = head.split("\r\n")
+        if not lines or " 101 " not in lines[0]:
+            raise ASRError(f"WebSocket handshake rejected: {lines[0] if lines else 'empty response'}")
+        headers: dict[str, str] = {}
+        for line in lines[1:]:
+            if ":" in line:
+                k, v = line.split(":", 1)
+                headers[k.strip().lower()] = v.strip()
+        if headers.get("sec-websocket-accept") != expected:
+            raise ASRError("WebSocket handshake Sec-WebSocket-Accept mismatch.")
+
+    def _recv_exact(self, n: int) -> bytes:
+        while len(self.buf) < n:
+            chunk = self.sock.recv(max(4096, n - len(self.buf)))
+            if not chunk:
+                raise EOFError("WebSocket connection closed.")
+            self.buf.extend(chunk)
+        data = bytes(self.buf[:n])
+        del self.buf[:n]
+        return data
+
+    def _send_frame(self, opcode: int, payload: bytes) -> None:
+        header = bytearray([0x80 | (opcode & 0x0F)])
+        mask_key = secrets.token_bytes(4)
+        length = len(payload)
+        if length < 126:
+            header.append(0x80 | length)
+        elif length < 65536:
+            header.append(0x80 | 126)
+            header.extend(struct.pack("!H", length))
+        else:
+            header.append(0x80 | 127)
+            header.extend(struct.pack("!Q", length))
+        header.extend(mask_key)
+        masked = bytes(b ^ mask_key[i & 3] for i, b in enumerate(payload))
+        self.sock.sendall(bytes(header) + masked)
+
+    def send_json(self, obj: dict[str, Any]) -> None:
+        self._send_frame(0x1, json.dumps(obj).encode("utf-8"))
+
+    def recv_text(self) -> str | None:
+        fragments: list[bytes] = []
+        in_msg = False
+        while True:
+            hdr = self._recv_exact(2)
+            fin = bool(hdr[0] & 0x80)
+            opcode = hdr[0] & 0x0F
+            masked = bool(hdr[1] & 0x80)
+            length = hdr[1] & 0x7F
+            if length == 126:
+                length = struct.unpack("!H", self._recv_exact(2))[0]
+            elif length == 127:
+                length = struct.unpack("!Q", self._recv_exact(8))[0]
+            mask_key = self._recv_exact(4) if masked else b""
+            payload = self._recv_exact(length)
+            if masked:
+                payload = bytes(b ^ mask_key[i & 3] for i, b in enumerate(payload))
+
+            if opcode == 0x8:  # Close
+                return None
+            if opcode == 0x9:  # Ping -> Pong
+                self._send_frame(0xA, payload)
+                continue
+            if opcode == 0xA:  # Pong
+                continue
+            if opcode in (0x1, 0x2):
+                fragments = [payload]
+                in_msg = True
+            elif opcode == 0x0 and in_msg:
+                fragments.append(payload)
+            else:
+                continue
+
+            if fin and in_msg:
+                return b"".join(fragments).decode("utf-8", errors="replace")
+
+    def close(self) -> None:
+        try:
+            self._send_frame(0x8, b"")
+        except Exception:
+            pass
+        try:
+            self.sock.close()
+        except Exception:
+            pass
+
+
+def run_llama_realtime(audio_path: Path, model: dict[str, Any], locale: dict[str, Any]) -> str:
+    model_dir, port = ensure_llama_server(model)
+    with tempfile.TemporaryDirectory(prefix="asr-rt-") as tmp:
+        wav_path = Path(tmp) / "full.wav"
+        to_wav16k_file(audio_path, wav_path)
+        with wave.open(str(wav_path), "rb") as w:
+            if w.getsampwidth() != 2 or w.getnchannels() != 1 or w.getframerate() != 16000:
+                raise ASRError("Internal error: decoded realtime WAV is not 16 kHz mono PCM16.")
+            pcm_bytes = w.readframes(w.getnframes())
+
+    frame_bytes = WS_FRAME_SAMPLES * 2
+    ws = _LocalWebSocket("127.0.0.1", port, "/v1/realtime", timeout=WS_IDLE_TIMEOUT)
+    deltas: list[str] = []
+    completed_parts: list[str] = []
+    try:
+        session_cfg: dict[str, Any] = {
+            "type": "transcription",
+            "audio": {
+                "input": {
+                    "format": {"type": "audio/pcm", "rate": 16000},
+                    "turn_detection": None,
+                }
+            },
+        }
+        ws.send_json({"type": "transcription_session.update", "session": session_cfg})
+
+        for offset in range(0, len(pcm_bytes), frame_bytes):
+            chunk = pcm_bytes[offset : offset + frame_bytes]
+            if not chunk:
+                continue
+            ws.send_json({
+                "type": "input_audio_buffer.append",
+                "audio": base64.b64encode(chunk).decode("ascii"),
+            })
+
+        ws.send_json({"type": "input_audio_buffer.commit"})
+
+        saw_done = False
+        while not saw_done:
+            try:
+                raw = ws.recv_text()
+            except (socket.timeout, EOFError):
+                break
+            if raw is None:
+                break
+            try:
+                ev = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            ev_type = ev.get("type")
+            if ev_type == "error":
+                err_obj = ev.get("error") or {}
+                msg = err_obj.get("message") if isinstance(err_obj, dict) else str(err_obj)
+                raise ASRError(f"Realtime ASR error: {msg}")
+            elif ev_type in ("conversation.item.input_audio_transcription.delta", "transcript.text.delta"):
+                delta = ev.get("delta") or ""
+                if delta:
+                    deltas.append(str(delta))
+            elif ev_type == "conversation.item.input_audio_transcription.completed":
+                tx = (ev.get("transcript") or ev.get("text") or "").strip()
+                if tx:
+                    completed_parts.append(tx)
+                saw_done = True
+            elif ev_type == "transcript.text.done":
+                tx = (ev.get("text") or ev.get("transcript") or "").strip()
+                if tx:
+                    completed_parts.append(tx)
+                saw_done = True
+    finally:
+        ws.close()
+
+    _touch_last_used(model_dir)
+    if completed_parts:
+        return " ".join(completed_parts).strip()
+    return "".join(deltas).strip()
+
+
+def run_whisper_cpp(audio_path: Path, model: dict[str, Any], locale: dict[str, Any]) -> str:
+    _, model_path, _ = _resolve_model_files(model)
+    if not WHISPER_BIN.exists():
+        raise ASRError(f"Missing whisper-transcribe binary: {WHISPER_BIN}")
+    if not model_path.is_file():
+        raise ASRError(f"Missing whisper model file: {model_path}. Download it from Settings first.")
+
+    lock_f = _acquire_server_lock()
+    try:
+        _stop_other_servers(model["id"])
+    finally:
+        _release_server_lock(lock_f)
+
+    lang_arg = str(locale.get("isoCode") or "auto")
+    if not lang_arg:
+        lang_arg = "auto"
+
+    with tempfile.TemporaryDirectory(prefix="asr-whisper-") as tmp:
+        wav_path = Path(tmp) / "full.wav"
+        to_wav16k_file(audio_path, wav_path)
+        cmd = [str(WHISPER_BIN), "-m", str(model_path), "-l", lang_arg, "-f", str(wav_path)]
+        print(f"Running whisper-transcribe (lang={lang_arg})…", file=sys.stderr)
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        if proc.stderr:
+            sys.stderr.write(proc.stderr)
+        if proc.returncode != 0:
+            raise ASRError(f"whisper-transcribe failed (exit {proc.returncode}).")
+        return proc.stdout.strip()
+
+
+def _encode_multipart(
+    fields: list[tuple[str, str]],
+    file_field: str,
+    filename: str,
+    file_bytes: bytes,
+    content_type: str,
+) -> tuple[bytes, str]:
+    boundary = f"----LectureNotesASR{uuid.uuid4().hex}"
+    chunks: list[bytes] = []
+    for name, value in fields:
+        chunks.append(f"--{boundary}\r\n".encode("utf-8"))
+        chunks.append(f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode("utf-8"))
+        chunks.append(value.encode("utf-8"))
+        chunks.append(b"\r\n")
+    safe_name = filename.replace('"', "_")
+    chunks.append(f"--{boundary}\r\n".encode("utf-8"))
+    chunks.append(f'Content-Disposition: form-data; name="{file_field}"; filename="{safe_name}"\r\n'.encode("utf-8"))
+    chunks.append(f"Content-Type: {content_type}\r\n\r\n".encode("utf-8"))
+    chunks.append(file_bytes)
+    chunks.append(f"\r\n--{boundary}--\r\n".encode("utf-8"))
+    return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
+
+
+def _guess_audio_mime(path: Path) -> str:
+    ext = path.suffix.lower()
+    explicit = {
+        ".wav": "audio/wav",
+        ".m4a": "audio/mp4",
+        ".mp4": "audio/mp4",
+        ".mp3": "audio/mpeg",
+        ".mpeg": "audio/mpeg",
+        ".mpga": "audio/mpeg",
+        ".ogg": "audio/ogg",
+        ".flac": "audio/flac",
+        ".webm": "audio/webm",
+        ".caf": "audio/x-caf",
+        ".aiff": "audio/aiff",
+    }
+    if ext in explicit:
+        return explicit[ext]
+    guessed, _ = mimetypes.guess_type(str(path))
+    return guessed or "application/octet-stream"
+
+
+def _require_api_key(provider_label: str) -> str:
+    key = os.environ.get("LECTURE_NOTES_ASR_API_KEY", "").strip()
+    if not key:
+        raise ASRError(f"Missing API key for {provider_label}. Set LECTURE_NOTES_ASR_API_KEY in Settings.")
+    return key
+
+
+def _normalize_openai_endpoint(base_url: str) -> str:
+    url = base_url.strip().rstrip("/")
+    if not url:
+        raise ASRError("Missing custom OpenAI-compatible base URL (LECTURE_NOTES_CUSTOM_BASE_URL).")
+    if url.endswith("/v1/audio/transcriptions"):
+        return url
+    if url.endswith("/audio/transcriptions"):
+        return url
+    if url.endswith("/v1"):
+        return f"{url}/audio/transcriptions"
+    return f"{url}/v1/audio/transcriptions"
+
+
+def _http_json_request(
+    req: urllib.request.Request,
+    secret: str | None,
+    context_label: str,
+    timeout: float = HTTP_TIMEOUT,
+) -> dict[str, Any]:
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            body = r.read().decode("utf-8", errors="replace")
+            if not body.strip():
+                return {}
+            return json.loads(body)
+    except urllib.error.HTTPError as e:
+        detail = redact_secret(e.read().decode("utf-8", errors="replace"), secret)
+        raise ASRError(f"{context_label} HTTP {e.code}: {detail[:1000]}") from None
+    except Exception as e:
+        raise ASRError(f"{context_label} request failed: {redact_secret(str(e), secret)}") from None
+
+
+def _openai_transcribe_file(
+    endpoint: str,
+    api_key: str,
+    api_model: str,
+    audio_file: Path,
+    language_code: str | None,
+) -> str:
+    fields: list[tuple[str, str]] = [("model", api_model)]
+    if language_code:
+        fields.append(("language", language_code))
+    body, content_type = _encode_multipart(
+        fields=fields,
+        file_field="file",
+        filename=audio_file.name,
+        file_bytes=audio_file.read_bytes(),
+        content_type=_guess_audio_mime(audio_file),
+    )
+    req = urllib.request.Request(
+        endpoint,
+        data=body,
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": content_type,
+        },
+        method="POST",
+    )
+    payload = _http_json_request(req, api_key, "OpenAI transcription API")
+    return str(payload.get("text") or "").strip()
+
+
+def run_cloud_openai(audio_path: Path, model: dict[str, Any], locale: dict[str, Any], custom: bool) -> str:
+    label = "Custom OpenAI-compatible API" if custom else "OpenAI"
+    api_key = _require_api_key(label)
+    if custom:
+        base_url = os.environ.get("LECTURE_NOTES_CUSTOM_BASE_URL", "")
+        endpoint = _normalize_openai_endpoint(base_url)
+        api_model = os.environ.get("LECTURE_NOTES_CUSTOM_MODEL", "").strip() or str(model.get("apiModel") or "").strip()
+        if not api_model:
+            raise ASRError("Missing custom model name (LECTURE_NOTES_CUSTOM_MODEL).")
+    else:
+        endpoint = _normalize_openai_endpoint(OPENAI_BASE_URL)
+        api_model = str(model.get("apiModel") or "").strip()
+
+    # Omit language for auto and yue_HK (Whisper API lacks reliable yue code).
+    locale_id = str(locale.get("id") or "auto")
+    iso_code = str(locale.get("isoCode") or "auto")
+    language_code: str | None = None
+    if locale_id not in ("auto", "yue_HK") and iso_code != "auto":
+        language_code = iso_code
+
+    file_size = audio_path.stat().st_size
+    ext = audio_path.suffix.lower()
+
+    if file_size <= OPENAI_DIRECT_UPLOAD_MAX_BYTES and ext in OPENAI_SUPPORTED_EXTS:
+        return _openai_transcribe_file(endpoint, api_key, api_model, audio_path, language_code)
+
+    with tempfile.TemporaryDirectory(prefix="asr-openai-") as tmp:
+        tmp_path = Path(tmp)
+        wav_path = tmp_path / "full.wav"
+        to_wav16k_file(audio_path, wav_path)
+        chunk_paths = split_wav_by_bytes(wav_path, tmp_path, OPENAI_CHUNK_TARGET_BYTES)
+        parts: list[str] = []
+        for idx, chunk_path in enumerate(chunk_paths):
+            print(f"Uploading chunk {idx + 1}/{len(chunk_paths)} to {label}…", file=sys.stderr)
+            text = _openai_transcribe_file(endpoint, api_key, api_model, chunk_path, language_code)
+            if text:
+                parts.append(text)
+    return _join_chunks(parts, locale_id)
+
+
+def run_llama_audio_transcriptions(audio_path: Path, model: dict[str, Any], locale: dict[str, Any]) -> str:
+    """Transcribe via llama-server's /v1/audio/transcriptions endpoint (e.g. Cohere Transcribe 2.0)."""
+    model_dir, port = ensure_llama_server(model)
+    chunk_seconds = float(model.get("chunkSeconds") or 30.0)
+    locale_id = str(locale.get("id") or "auto")
+    iso_code = str(locale.get("isoCode") or "auto")
+    language_code: str | None = None
+    if locale_id != "auto" and iso_code != "auto":
+        language_code = iso_code
+
+    endpoint = f"http://127.0.0.1:{port}/v1/audio/transcriptions"
+    parts: list[str] = []
+    with tempfile.TemporaryDirectory(prefix="asr-llama-audio-") as tmp:
+        tmp_path = Path(tmp)
+        wav_path = tmp_path / "full.wav"
+        to_wav16k_file(audio_path, wav_path)
+        with wave.open(str(wav_path), "rb") as w:
+            rate, frames = w.getframerate(), w.getnframes()
+        ranges = iter_chunk_ranges(frames, rate, chunk_seconds)
+        print(
+            f"duration={frames / float(rate):.2f}s chunks={len(ranges)} model={model['id']} locale={locale_id}",
+            file=sys.stderr,
+        )
+        for idx, (start, end) in enumerate(ranges):
+            chunk_path = tmp_path / f"chunk-{idx}.wav"
+            write_wav_chunk(wav_path, chunk_path, start, end)
+            fields: list[tuple[str, str]] = [("response_format", "json")]
+            if language_code:
+                fields.append(("language", language_code))
+            body, content_type = _encode_multipart(
+                fields=fields,
+                file_field="file",
+                filename=chunk_path.name,
+                file_bytes=chunk_path.read_bytes(),
+                content_type="audio/wav",
+            )
+            req = urllib.request.Request(
+                endpoint,
+                data=body,
+                headers={"Content-Type": content_type},
+                method="POST",
+            )
+            payload = _http_json_request(req, None, f"{model.get('name', model['id'])} llama-server")
+            text = str(payload.get("text") or "").strip()
+            if text:
+                parts.append(text)
+
+    _touch_last_used(model_dir)
+    return _join_chunks(parts, locale_id)
+
+
+def _cohere_transcribe_file(
+    endpoint: str,
+    api_key: str,
+    api_model: str,
+    audio_file: Path,
+    language_code: str,
+) -> str:
+    fields: list[tuple[str, str]] = [
+        ("model", api_model),
+        ("language", language_code),
+    ]
+    body, content_type = _encode_multipart(
+        fields=fields,
+        file_field="file",
+        filename=audio_file.name,
+        file_bytes=audio_file.read_bytes(),
+        content_type=_guess_audio_mime(audio_file),
+    )
+    req = urllib.request.Request(
+        endpoint,
+        data=body,
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": content_type,
+        },
+        method="POST",
+    )
+    payload = _http_json_request(req, api_key, "Cohere Transcribe API")
+    return str(payload.get("text") or "").strip()
+
+
+def run_cloud_cohere(audio_path: Path, model: dict[str, Any], locale: dict[str, Any]) -> str:
+    api_key = _require_api_key("Cohere")
+    api_model = str(model.get("apiModel") or "cohere-transcribe-2.0").strip()
+    endpoint = f"{COHERE_BASE_URL.rstrip('/')}/v2/audio/transcriptions"
+
+    locale_id = str(locale.get("id") or "auto")
+    iso_code = str(locale.get("isoCode") or "auto")
+    # Cohere v2 requires `language` (ISO-639-1 code or "auto").
+    language_code = iso_code if (locale_id != "auto" and iso_code != "auto") else "auto"
+
+    file_size = audio_path.stat().st_size
+    ext = audio_path.suffix.lower()
+    if file_size <= OPENAI_DIRECT_UPLOAD_MAX_BYTES and ext in OPENAI_SUPPORTED_EXTS:
+        return _cohere_transcribe_file(endpoint, api_key, api_model, audio_path, language_code)
+
+    with tempfile.TemporaryDirectory(prefix="asr-cohere-") as tmp:
+        tmp_path = Path(tmp)
+        wav_path = tmp_path / "full.wav"
+        to_wav16k_file(audio_path, wav_path)
+        chunk_paths = split_wav_by_bytes(wav_path, tmp_path, OPENAI_CHUNK_TARGET_BYTES)
+        parts: list[str] = []
+        for idx, chunk_path in enumerate(chunk_paths):
+            print(f"Uploading chunk {idx + 1}/{len(chunk_paths)} to Cohere…", file=sys.stderr)
+            text = _cohere_transcribe_file(endpoint, api_key, api_model, chunk_path, language_code)
+            if text:
+                parts.append(text)
+    return _join_chunks(parts, locale_id)
+
+
+def run_cloud_elevenlabs(audio_path: Path, model: dict[str, Any], locale: dict[str, Any]) -> str:
+    api_key = _require_api_key("ElevenLabs")
+    api_model = str(model.get("apiModel") or "scribe_v3").strip()
+    endpoint = f"{ELEVENLABS_BASE_URL.rstrip('/')}/v1/speech-to-text"
+
+    fields: list[tuple[str, str]] = [("model_id", api_model)]
+    locale_id = str(locale.get("id") or "auto")
+    iso_code = str(locale.get("isoCode") or "auto")
+    if locale_id != "auto" and iso_code != "auto":
+        fields.append(("language_code", iso_code))
+
+    body, content_type = _encode_multipart(
+        fields=fields,
+        file_field="file",
+        filename=audio_path.name,
+        file_bytes=audio_path.read_bytes(),
+        content_type=_guess_audio_mime(audio_path),
+    )
+    req = urllib.request.Request(
+        endpoint,
+        data=body,
+        headers={
+            "xi-api-key": api_key,
+            "Content-Type": content_type,
+        },
+        method="POST",
+    )
+    payload = _http_json_request(req, api_key, "ElevenLabs STT API")
+    return str(payload.get("text") or "").strip()
+
+
+def _gemini_prompt(locale: dict[str, Any]) -> str:
+    locale_id = str(locale.get("id") or "auto")
+    title = str(locale.get("title") or "").strip()
+    base = (
+        "Transcribe this audio recording verbatim. Output ONLY the exact spoken words "
+        "with no commentary, no preamble, no markdown formatting, no timestamps, and no summary."
+    )
+    if locale_id != "auto" and title:
+        return f"{base} Expected primary language: {title} ({locale_id})."
+    return base
+
+
+def _gemini_extract_text(payload: dict[str, Any]) -> str:
+    candidates = payload.get("candidates") or []
+    if not candidates:
+        return ""
+    content = (candidates[0] or {}).get("content") or {}
+    parts = content.get("parts") or []
+    texts = [str(p.get("text") or "") for p in parts if isinstance(p, dict) and p.get("text")]
+    return "".join(texts).strip()
+
+
+def _gemini_upload_file(api_key: str, audio_path: Path, mime_type: str) -> tuple[str, str]:
+    """Upload audio via Gemini Resumable Files API. Returns (file_uri, file_name)."""
+    audio_bytes = audio_path.read_bytes()
+    start_url = f"{GEMINI_API_BASE_URL.rstrip('/')}/upload/v1beta/files"
+    start_body = json.dumps({"file": {"display_name": audio_path.name}}).encode("utf-8")
+    start_req = urllib.request.Request(
+        start_url,
+        data=start_body,
+        headers={
+            "x-goog-api-key": api_key,
+            "X-Goog-Upload-Protocol": "resumable",
+            "X-Goog-Upload-Command": "start",
+            "X-Goog-Upload-Header-Content-Length": str(len(audio_bytes)),
+            "X-Goog-Upload-Header-Content-Type": mime_type,
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(start_req, timeout=HTTP_TIMEOUT) as r:
+            upload_url = r.headers.get("X-Goog-Upload-URL") or r.headers.get("x-goog-upload-url")
+    except urllib.error.HTTPError as e:
+        detail = redact_secret(e.read().decode("utf-8", errors="replace"), api_key)
+        raise ASRError(f"Gemini upload init HTTP {e.code}: {detail[:1000]}") from None
+    except Exception as e:
+        raise ASRError(f"Gemini upload init failed: {redact_secret(str(e), api_key)}") from None
+
+    if not upload_url:
+        raise ASRError("Gemini upload init did not return X-Goog-Upload-URL header.")
+
+    upload_req = urllib.request.Request(
+        upload_url,
+        data=audio_bytes,
+        headers={
+            "x-goog-api-key": api_key,
+            "Content-Length": str(len(audio_bytes)),
+            "X-Goog-Upload-Offset": "0",
+            "X-Goog-Upload-Command": "upload, finalize",
+        },
+        method="POST",
+    )
+    meta = _http_json_request(upload_req, api_key, "Gemini file upload")
+    file_obj = meta.get("file") if isinstance(meta.get("file"), dict) else meta
+    file_uri = str(file_obj.get("uri") or "")
+    file_name = str(file_obj.get("name") or "")
+    state = str(file_obj.get("state") or "")
+    if not file_uri or not file_name:
+        raise ASRError("Gemini file upload response missing file uri or name.")
+
+    # Poll briefly if the uploaded file is still processing.
+    if state == "PROCESSING":
+        poll_deadline = time.monotonic() + 120.0
+        while state == "PROCESSING" and time.monotonic() < poll_deadline:
+            time.sleep(2.0)
+            poll_req = urllib.request.Request(
+                f"{GEMINI_API_BASE_URL.rstrip('/')}/v1beta/{file_name}",
+                headers={"x-goog-api-key": api_key},
+                method="GET",
+            )
+            poll_data = _http_json_request(poll_req, api_key, "Gemini file status")
+            state = str(poll_data.get("state") or "")
+            if state == "FAILED":
+                raise ASRError("Gemini reported uploaded audio processing FAILED.")
+
+    return file_uri, file_name
+
+
+def _gemini_delete_file(api_key: str, file_name: str) -> None:
+    if not file_name:
+        return
+    clean_name = file_name.lstrip("/")
+    del_url = f"{GEMINI_API_BASE_URL.rstrip('/')}/v1beta/{clean_name}"
+    del_req = urllib.request.Request(
+        del_url,
+        headers={"x-goog-api-key": api_key},
+        method="DELETE",
+    )
+    try:
+        with urllib.request.urlopen(del_req, timeout=30.0):
+            pass
+    except Exception as e:
+        print(f"WARNING: Gemini remote file cleanup failed: {redact_secret(str(e), api_key)}", file=sys.stderr)
+
+
+def run_cloud_gemini(audio_path: Path, model: dict[str, Any], locale: dict[str, Any]) -> str:
+    api_key = _require_api_key("Google Gemini")
+    api_model = str(model.get("apiModel") or "gemini-2.5-flash").strip()
+    mime_type = _guess_audio_mime(audio_path)
+    prompt = _gemini_prompt(locale)
+    endpoint = f"{GEMINI_API_BASE_URL.rstrip('/')}/v1beta/models/{urllib.parse.quote(api_model, safe='')}:generateContent"
+
+    uploaded_name = ""
+    try:
+        if audio_path.stat().st_size <= GEMINI_INLINE_MAX_BYTES:
+            audio_part: dict[str, Any] = {
+                "inline_data": {
+                    "mime_type": mime_type,
+                    "data": base64.b64encode(audio_path.read_bytes()).decode("ascii"),
+                }
+            }
+        else:
+            file_uri, uploaded_name = _gemini_upload_file(api_key, audio_path, mime_type)
+            audio_part = {
+                "file_data": {
+                    "mime_type": mime_type,
+                    "file_uri": file_uri,
+                }
+            }
+
+        body = {
+            "contents": [
+                {
+                    "parts": [
+                        {"text": prompt},
+                        audio_part,
+                    ]
+                }
+            ]
+        }
+        req = urllib.request.Request(
+            endpoint,
+            data=json.dumps(body).encode("utf-8"),
+            headers={
+                "x-goog-api-key": api_key,
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        payload = _http_json_request(req, api_key, "Gemini generateContent")
+        return _gemini_extract_text(payload)
+    finally:
+        if uploaded_name:
+            _gemini_delete_file(api_key, uploaded_name)
+
+
+def dispatch(
+    audio_path: Path,
+    model: dict[str, Any],
+    locale: dict[str, Any],
+    segments_out: list[dict[str, Any]] | None = None,
+) -> str:
+    runtime = str(model.get("runtime") or "")
+    if runtime == "llama_chat":
+        return run_llama_chat(audio_path, model, locale, segments_out=segments_out)
+    if runtime == "llama_realtime":
+        return run_llama_realtime(audio_path, model, locale)
+    if runtime == "llama_audio_transcriptions":
+        return run_llama_audio_transcriptions(audio_path, model, locale)
+    if runtime == "whisper_cpp":
+        return run_whisper_cpp(audio_path, model, locale)
+    if runtime == "cloud_openai":
+        return run_cloud_openai(audio_path, model, locale, custom=False)
+    if runtime == "cloud_custom_openai":
+        return run_cloud_openai(audio_path, model, locale, custom=True)
+    if runtime == "cloud_cohere":
+        return run_cloud_cohere(audio_path, model, locale)
+    if runtime == "cloud_elevenlabs":
+        return run_cloud_elevenlabs(audio_path, model, locale)
+    if runtime == "cloud_gemini":
+        return run_cloud_gemini(audio_path, model, locale)
+    raise ASRError(f"Unsupported runtime '{runtime}' for model '{model.get('id')}'.")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="asr-transcribe",
+        description="Unified ASR transcription dispatcher backed by asr-catalog.json.",
+    )
+    parser.add_argument("audio_file", help="Path to input audio file.")
+    parser.add_argument("output_txt", help="Path to output transcript text file.")
+    parser.add_argument("--model", required=True, help="Model id from asr-catalog.json.")
+    parser.add_argument("--locale", default="auto", help="Locale id or legacy alias from asr-catalog.json.")
+    args = parser.parse_args(argv)
+
+    secret = os.environ.get("LECTURE_NOTES_ASR_API_KEY", "").strip() or None
+    audio_path = Path(args.audio_file).expanduser()
+    output_path = Path(args.output_txt).expanduser()
+
+    if not audio_path.is_file():
+        die(f"Audio not found: {audio_path}", code=1, secret=secret)
+
+    try:
+        catalog = load_catalog()
+        model = find_model(catalog, args.model)
+        locale = normalize_locale(catalog, args.locale)
+        segments_out: list[dict[str, Any]] = []
+        text = dispatch(audio_path, model, locale, segments_out=segments_out).strip()
+        if not text:
+            text = "(no speech recognized)"
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text(text + "\n", encoding="utf-8")
+        if segments_out:
+            _write_segments_sidecar(output_path, segments_out)
+        print(text)
+        print(f"Saved transcript: {output_path}")
+        return 0
+    except ASRError as e:
+        die(f"Error: {e}", code=1, secret=secret)
+    except Exception as e:
+        die(f"Unexpected error: {e}", code=1, secret=secret)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

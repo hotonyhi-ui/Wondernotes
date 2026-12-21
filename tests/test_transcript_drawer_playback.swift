@@ -1,0 +1,72 @@
+import AppKit
+import Foundation
+
+@main
+struct TranscriptDrawerPlaybackTests {
+    private static var passed = 0
+    private static var failed = 0
+
+    private static func expect(_ condition: @autoclosure () -> Bool, _ message: String, line: Int = #line) {
+        if condition() {
+            passed += 1
+        } else {
+            failed += 1
+            fputs("FAIL (line \(line)): \(message)\n", stderr)
+        }
+    }
+
+    @MainActor
+    static func main() {
+        let _ = NSApplication.shared
+
+        let window = NSWindow(
+            contentRect: NSRect(x: -4000, y: -4000, width: 320, height: 480),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let drawer = TranscriptDrawerView(frame: NSRect(x: 0, y: 0, width: 320, height: 480))
+        drawer.translatesAutoresizingMaskIntoConstraints = true
+        drawer.autoresizingMask = [.width, .height]
+        window.contentView = drawer
+        window.layoutIfNeeded()
+
+        let sample = """
+        First sentence introduces Raft consensus and leader election cleanly. \
+        Second sentence explains randomized election timeouts between 150 and 300 milliseconds. \
+        Third sentence covers AppendEntries heartbeats and log replication across a majority quorum.
+        """
+        drawer.updateTranscript(sample, isLive: false)
+        window.layoutIfNeeded()
+
+        // 1. Stepping playback across multiple timestamps (previously SIGABRT inside storage.beginEditing)
+        for t in [0.0, 0.5, 2.0, 5.0, 9.8] {
+            drawer.updatePlaybackPosition(currentTime: t, duration: 10.0, isPlaying: true)
+            expect(true, "updatePlaybackPosition(\(t)) survived without crashing")
+        }
+
+        // 2. Updating playback while drawer is hidden/collapsed, then unhiding + relayout
+        drawer.isHidden = true
+        drawer.updatePlaybackPosition(currentTime: 3.5, duration: 10.0, isPlaying: true)
+        drawer.isHidden = false
+        drawer.layoutSubtreeIfNeeded()
+        expect(true, "hidden -> unhidden relayout survived")
+
+        // 3. Clearing highlight, re-enabling playback, and switching to live mode
+        drawer.clearPlaybackHighlight()
+        drawer.updatePlaybackPosition(currentTime: 4.2, duration: 10.0, isPlaying: true)
+        drawer.updateTranscript("Live caption fragment arriving…", isLive: true)
+        expect(drawer.isLive, "drawer switched cleanly to live mode")
+
+        // 4. Switching back to saved transcript and seeking after clear
+        drawer.updateTranscript(sample, isLive: false)
+        drawer.updatePlaybackPosition(currentTime: 1.5, duration: 10.0, isPlaying: false)
+        expect(!drawer.isLive, "drawer switched cleanly back to saved transcript")
+
+        if failed > 0 {
+            fputs("FAILED: \(failed) failed, \(passed) passed\n", stderr)
+            exit(1)
+        }
+        print("OK: all \(passed) assertions passed")
+    }
+}

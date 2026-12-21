@@ -1,0 +1,404 @@
+#!/usr/bin/env python3
+"""Inspect and stop managed local ASR server processes defined in asr-catalog.json.
+
+Usage:
+  manage-asr-servers status [--json]
+  manage-asr-servers stop [target]
+  manage-asr-servers stop-others <model_id>
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+def _looks_like_checkout(path: Path) -> bool:
+    return (path / "asr-catalog.json").is_file() and (
+        (path / "build.sh").is_file() or (path / "LectureNotesApp.swift").is_file()
+    )
+
+
+def resolve_project_root() -> Path:
+    override = os.environ.get("LECTURE_NOTES_ROOT", "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
+
+    starts = [Path(__file__).resolve().parent, Path.cwd()]
+    for start in starts:
+        current = start
+        for _ in range(8):
+            if _looks_like_checkout(current):
+                return current
+            if current.parent == current:
+                break
+            current = current.parent
+
+    support = Path.home() / "Library" / "Application Support" / "Lecture Notes"
+    support.mkdir(parents=True, exist_ok=True)
+    return support
+
+
+ROOT = resolve_project_root()
+SCRIPT_DIR = Path(__file__).resolve().parent
+CATALOG_PATH = SCRIPT_DIR / "asr-catalog.json"
+if not CATALOG_PATH.is_file():
+    CATALOG_PATH = ROOT / "asr-catalog.json"
+MODELS_DIR = ROOT / "models"
+
+LEGACY_ALIASES: dict[str, str] = {
+    "qwen": "qwen-yue-hk",
+}
+
+MANAGED_BINARIES = ("llama-server", "whisper-server")
+
+
+def _ps_bin() -> str:
+    return shutil.which("ps") or "/bin/ps"
+
+
+def _lsof_bin() -> str:
+    return shutil.which("lsof") or "/usr/sbin/lsof"
+
+
+def load_catalog(catalog_path: Path = CATALOG_PATH) -> dict[str, Any]:
+    data = json.loads(catalog_path.read_text(encoding="utf-8"))
+    custom_path = catalog_path.with_name("custom-asr-models.json")
+    if custom_path.is_file():
+        try:
+            custom_data = json.loads(custom_path.read_text(encoding="utf-8"))
+            existing_ids = {m.get("id") for m in data.get("models", [])}
+            for model in custom_data.get("models", []):
+                mid = model.get("id")
+                if mid and mid not in existing_ids:
+                    data.setdefault("models", []).append(model)
+                    existing_ids.add(mid)
+        except Exception:
+            pass
+    return data
+
+
+def build_servers(
+    catalog_path: Path = CATALOG_PATH,
+    models_dir: Path = MODELS_DIR,
+) -> dict[str, dict[str, Any]]:
+    """Build server registry keyed by serverKey for every catalog model with serverKey and port."""
+    catalog = load_catalog(catalog_path)
+    servers: dict[str, dict[str, Any]] = {}
+    for model in catalog.get("models", []):
+        server_key = model.get("serverKey")
+        port = model.get("port")
+        if not server_key or port is None:
+            continue
+        model_dir_name = model.get("modelDir") or model["id"]
+        runtime = model.get("runtime") or ""
+        pidfile = "whisper-server.pid" if runtime == "whisper_server" else "llama-server.pid"
+        files = model.get("files") or []
+        servers[server_key] = {
+            "server_key": server_key,
+            "model_id": model["id"],
+            "name": model.get("name") or server_key,
+            "port": int(port),
+            "dir": models_dir / model_dir_name,
+            "pidfile": pidfile,
+            "last_used": ".last-used",
+            "files": files,
+        }
+    return servers
+
+
+def resolve_server_key(target: str, servers: dict[str, dict[str, Any]]) -> str | None:
+    """Resolve a serverKey, model_id, or legacy alias to a managed serverKey."""
+    if target in LEGACY_ALIASES:
+        target = LEGACY_ALIASES[target]
+    if target in servers:
+        return target
+    for key, cfg in servers.items():
+        if cfg["model_id"] == target:
+            return key
+    return None
+
+
+def is_model_installed(cfg: dict[str, Any]) -> bool:
+    model_dir: Path = cfg["dir"]
+    files = cfg.get("files") or []
+    if not files:
+        return False
+    for entry in files:
+        filename = entry.get("filename")
+        if not filename:
+            continue
+        path = model_dir / filename
+        if not path.is_file() or path.stat().st_size == 0:
+            return False
+    return True
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _ps_args(pid: int) -> str | None:
+    try:
+        proc = subprocess.run(
+            [_ps_bin(), "-p", str(pid), "-o", "args="],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+        )
+    except Exception:
+        return None
+    if proc.returncode != 0:
+        return None
+    args = proc.stdout.strip()
+    return args if args else None
+
+
+def _is_managed_server_args(args: str | None) -> bool:
+    if not args:
+        return False
+    return any(bin_name in args for bin_name in MANAGED_BINARIES)
+
+
+def health_ok(port: int) -> bool:
+    """Return True if http://127.0.0.1:<port>/health responds with HTTP 200."""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=0.5) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+def rss_mb(pid: int) -> float:
+    """Return resident set size in MiB for pid, or 0.0 on error."""
+    try:
+        proc = subprocess.run(
+            [_ps_bin(), "-p", str(pid), "-o", "rss="],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+        )
+        if proc.returncode != 0:
+            return 0.0
+        kb = int(proc.stdout.strip())
+        return kb / 1024.0
+    except Exception:
+        return 0.0
+
+
+def read_last_used(path: Path) -> float | None:
+    """Parse float timestamp from path if it exists and is valid."""
+    try:
+        if not path.is_file():
+            return None
+        return float(path.read_text(encoding="utf-8").strip())
+    except Exception:
+        return None
+
+
+def find_server_pid(cfg: dict[str, Any]) -> int | None:
+    """Locate the running managed server PID via pidfile or listening port fallback."""
+    pid_path: Path = cfg["dir"] / cfg["pidfile"]
+    port: int = cfg["port"]
+
+    if pid_path.is_file():
+        try:
+            pid = int(pid_path.read_text(encoding="utf-8").strip())
+        except Exception:
+            pid = None
+        if pid is not None and pid > 0 and _pid_alive(pid):
+            args = _ps_args(pid)
+            if _is_managed_server_args(args) and (str(port) in (args or "") or health_ok(port)):
+                return pid
+
+    try:
+        proc = subprocess.run(
+            [_lsof_bin(), "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-t"],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+        )
+        if proc.returncode == 0:
+            for line in proc.stdout.splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    cand_pid = int(line)
+                except ValueError:
+                    continue
+                args = _ps_args(cand_pid)
+                if _is_managed_server_args(args):
+                    return cand_pid
+    except Exception:
+        pass
+
+    return None
+
+
+def _stop_server_cfg(cfg: dict[str, Any]) -> str | None:
+    pid_path: Path = cfg["dir"] / cfg["pidfile"]
+    pid = find_server_pid(cfg)
+    label: str | None = None
+
+    if pid is not None:
+        args = _ps_args(pid)
+        if _is_managed_server_args(args):
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline and _pid_alive(pid):
+                time.sleep(0.2)
+            if _pid_alive(pid):
+                args_still = _ps_args(pid)
+                if _is_managed_server_args(args_still):
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+            label = f"{cfg['name']} ({cfg['server_key']}, pid {pid})"
+
+    try:
+        pid_path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+    return label
+
+
+def status_report(servers: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    report: dict[str, dict[str, Any]] = {}
+    for key, cfg in servers.items():
+        pid = find_server_pid(cfg)
+        port = cfg["port"]
+        running = (pid is not None) or health_ok(port)
+        mem = round(rss_mb(pid), 1) if pid is not None else 0.0
+        last_used = read_last_used(cfg["dir"] / cfg["last_used"])
+        report[key] = {
+            "model_id": cfg["model_id"],
+            "name": cfg["name"],
+            "port": port,
+            "running": running,
+            "pid": pid,
+            "rss_mb": mem,
+            "last_used": last_used,
+            "installed": is_model_installed(cfg),
+        }
+    return report
+
+
+def cmd_status(as_json: bool) -> int:
+    servers = build_servers()
+    report = status_report(servers)
+
+    if as_json:
+        print(json.dumps(report))
+    else:
+        for key, info in report.items():
+            inst = "installed" if info["installed"] else "not installed"
+            if info["running"]:
+                pid_str = f"pid {info['pid']}" if info["pid"] is not None else "pid unknown"
+                print(
+                    f"{info['name']} ({key}, port {info['port']}, {inst}): running "
+                    f"({pid_str}, {info['rss_mb']:.1f} MB)"
+                )
+            else:
+                print(f"{info['name']} ({key}, port {info['port']}, {inst}): stopped")
+    return 0
+
+
+def cmd_stop(target: str) -> int:
+    servers = build_servers()
+    if target == "all":
+        keys = list(servers.keys())
+    else:
+        resolved = resolve_server_key(target, servers)
+        if resolved is None:
+            print(f"Unknown server target: {target}", file=sys.stderr)
+            return 2
+        keys = [resolved]
+
+    stopped: list[str] = []
+    for key in keys:
+        label = _stop_server_cfg(servers[key])
+        if label:
+            stopped.append(label)
+
+    if stopped:
+        print("Stopped: " + ", ".join(stopped))
+    else:
+        print("No matching servers running.")
+    return 0
+
+
+def cmd_stop_others(keep_model: str) -> int:
+    servers = build_servers()
+    keep_key = resolve_server_key(keep_model, servers)
+    stopped: list[str] = []
+    for key, cfg in servers.items():
+        if key == keep_key or cfg["model_id"] == keep_model:
+            continue
+        label = _stop_server_cfg(cfg)
+        if label:
+            stopped.append(label)
+
+    if stopped:
+        print("Stopped: " + ", ".join(stopped))
+    else:
+        print("No other servers running.")
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        prog="manage-asr-servers",
+        description="Manage local ASR server processes defined in asr-catalog.json.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_status = sub.add_parser("status", help="Show server status.")
+    p_status.add_argument("--json", action="store_true", help="Output JSON.")
+
+    p_stop = sub.add_parser("stop", help="Stop managed server(s).")
+    p_stop.add_argument(
+        "target",
+        nargs="?",
+        default="all",
+        help="Server key, model id, legacy alias ('qwen'), or 'all' (default: all).",
+    )
+
+    p_stop_others = sub.add_parser(
+        "stop-others",
+        help="Stop every other running managed server except <model_id>.",
+    )
+    p_stop_others.add_argument(
+        "model_id",
+        help="Model id or server key to keep running (or non-server model id like whisper-large-v3-turbo).",
+    )
+
+    args = parser.parse_args()
+    if args.command == "status":
+        return cmd_status(as_json=args.json)
+    if args.command == "stop":
+        return cmd_stop(target=args.target)
+    if args.command == "stop-others":
+        return cmd_stop_others(keep_model=args.model_id)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

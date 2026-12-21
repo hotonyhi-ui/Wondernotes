@@ -1,0 +1,656 @@
+import Foundation
+
+struct ASRLanguageSpec: Codable, Equatable, Identifiable {
+    let id: String
+    let title: String
+    let isoCode: String
+    let qwenName: String?
+    let appleLocale: String?
+    let defaultModelId: String
+    let pinnedByDefault: Bool
+    let legacyAliases: [String]
+}
+
+struct ASRModelFileSpec: Codable, Equatable {
+    let filename: String
+    let role: String
+    let url: String?
+    let sizeBytes: Int64
+    let sha256: String?
+}
+
+enum ASRModelKind: String, Codable {
+    case local
+    case cloud
+}
+
+struct ASRModelSpec: Codable, Equatable, Identifiable {
+    let id: String
+    let name: String
+    let shortName: String
+    let kind: ASRModelKind
+    let runtime: String
+    let provider: String?
+    let apiModel: String?
+    let serverKey: String?
+    let port: Int?
+    let modelDir: String?
+    let promptStyle: String?
+    let chunkSeconds: Int?
+    let files: [ASRModelFileSpec]
+    let supportedLanguages: [String]
+    let fastLiveEligible: Bool
+    let diskSizeBytes: Int64
+    let downloadable: Bool
+    let summary: String
+
+    var cloudProvider: CloudASRProvider? {
+        guard let provider else { return nil }
+        return CloudASRProvider(rawValue: provider)
+    }
+
+    var isServerBacked: Bool {
+        serverKey != nil && port != nil
+    }
+
+    var isLocal: Bool {
+        kind == .local
+    }
+
+    var isCloud: Bool {
+        kind == .cloud
+    }
+
+    var formattedDiskSize: String {
+        if diskSizeBytes > 0 {
+            return ByteCountFormatter.string(fromByteCount: diskSizeBytes, countStyle: .file)
+        }
+        return isCloud ? "Cloud" : "Built-in"
+    }
+
+    func supports(languageID: String) -> Bool {
+        if supportedLanguages.contains("*") {
+            return true
+        }
+        let normalizedInput = ASRModelCatalog.shared.normalizedLanguageID(languageID)
+        let canonicalSet = Set(supportedLanguages.map { ASRModelCatalog.shared.normalizedLanguageID($0) })
+        if canonicalSet.contains(normalizedInput) {
+            return true
+        }
+        let underscored = normalizedInput.replacingOccurrences(of: "-", with: "_").lowercased()
+        return supportedLanguages.contains {
+            $0.replacingOccurrences(of: "-", with: "_").lowercased() == underscored
+        }
+    }
+}
+
+struct ASRCatalogDocument: Codable, Equatable {
+    let version: Int
+    let languages: [ASRLanguageSpec]
+    let models: [ASRModelSpec]
+}
+
+struct CustomASRModelsDocument: Codable, Equatable {
+    let version: Int
+    let models: [ASRModelSpec]
+}
+
+enum CustomASRModelError: LocalizedError {
+    case invalidID
+    case invalidModelDir
+    case invalidURL(String)
+    case duplicateBuiltInID(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidID:
+            return "Model identifier cannot be empty."
+        case .invalidModelDir:
+            return "Model directory name must be a single safe folder name."
+        case .invalidURL(let raw):
+            return "Invalid Hugging Face download URL: \(raw)"
+        case .duplicateBuiltInID(let id):
+            return "A built-in model already uses id '\(id)'."
+        }
+    }
+}
+
+final class ASRModelCatalog {
+    static let shared = ASRModelCatalog()
+    static var defaultCatalogFileURL: URL { LectureNotesPaths.catalogFileURL }
+    static var customModelsFileURL: URL { LectureNotesPaths.customModelsFileURL }
+    static var modelsRootURL: URL { LectureNotesPaths.modelsRootURL }
+    static let fallbackAppleSpeechModel = ASRModelSpec(
+        id: "apple-speech",
+        name: "Apple Speech (On-Device)",
+        shortName: "Apple Speech",
+        kind: .local,
+        runtime: "apple_speech",
+        provider: nil,
+        apiModel: nil,
+        serverKey: nil,
+        port: nil,
+        modelDir: nil,
+        promptStyle: nil,
+        chunkSeconds: nil,
+        files: [],
+        supportedLanguages: ["*"],
+        fastLiveEligible: true,
+        diskSizeBytes: 0,
+        downloadable: false,
+        summary: "Built-in macOS SpeechTranscriber fallback when the ASR catalog is empty."
+    )
+
+    let version: Int
+    let languages: [ASRLanguageSpec]
+    let builtInModels: [ASRModelSpec]
+    let modelsRootURL: URL
+    let customModelsFileURL: URL
+
+    private let stateLock = NSLock()
+    private var _customModels: [ASRModelSpec] = []
+    private var _models: [ASRModelSpec] = []
+    private var _modelsByID: [String: ASRModelSpec] = [:]
+
+    var customModels: [ASRModelSpec] {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return _customModels
+    }
+
+    var models: [ASRModelSpec] {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return _models
+    }
+
+    private let languagesByID: [String: ASRLanguageSpec]
+    private let aliasToLanguageID: [String: String]
+    private let builtInModelIDs: Set<String>
+
+    var defaultPinnedLanguageIDs: [String] {
+        languages.filter { $0.pinnedByDefault }.map { $0.id }
+    }
+
+    init(
+        catalogURL: URL? = nil,
+        modelsRootURL: URL = ASRModelCatalog.modelsRootURL,
+        customModelsFileURL: URL = ASRModelCatalog.customModelsFileURL
+    ) {
+        self.modelsRootURL = modelsRootURL
+        self.customModelsFileURL = customModelsFileURL
+
+        let document = Self.loadDocument(preferredURL: catalogURL)
+        self.version = document.version
+        self.languages = document.languages
+        self.builtInModels = document.models
+        self.builtInModelIDs = Set(document.models.map(\.id))
+
+        var langMap: [String: ASRLanguageSpec] = [:]
+        var aliasMap: [String: String] = [:]
+        for lang in document.languages {
+            langMap[lang.id] = lang
+            aliasMap[Self.lookupKey(lang.id)] = lang.id
+            if let appleLocale = lang.appleLocale {
+                aliasMap[Self.lookupKey(appleLocale)] = lang.id
+            }
+            for alias in lang.legacyAliases {
+                aliasMap[Self.lookupKey(alias)] = lang.id
+            }
+        }
+        self.languagesByID = langMap
+        self.aliasToLanguageID = aliasMap
+
+        let loadedCustom = Self.loadCustomModels(from: customModelsFileURL)
+        self._customModels = loadedCustom
+        let merged = Self.mergeModels(builtIn: document.models, custom: loadedCustom)
+        self._models = merged.models
+        self._modelsByID = merged.byID
+    }
+
+    func language(id: String) -> ASRLanguageSpec? {
+        let normalized = normalizedLanguageID(id)
+        return languagesByID[normalized]
+    }
+
+    func normalizedLanguageID(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "en_US" }
+        if languagesByID[trimmed] != nil {
+            return trimmed
+        }
+        if let mapped = aliasToLanguageID[Self.lookupKey(trimmed)] {
+            return mapped
+        }
+        return trimmed.replacingOccurrences(of: "-", with: "_")
+    }
+
+    func model(id: String) -> ASRModelSpec? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return _modelsByID[id]
+    }
+
+    func isCustomModel(id: String) -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return !builtInModelIDs.contains(id) && _customModels.contains(where: { $0.id == id })
+    }
+
+    func nextAvailableLocalPort() -> Int {
+        stateLock.lock()
+        let used = Set(_models.compactMap(\.port))
+        stateLock.unlock()
+        var candidate = 8190
+        while used.contains(candidate) {
+            candidate += 1
+        }
+        return candidate
+    }
+
+    func addCustomModel(_ spec: ASRModelSpec) throws {
+        let trimmedID = spec.id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedID.isEmpty else {
+            throw CustomASRModelError.invalidID
+        }
+        guard !builtInModelIDs.contains(trimmedID) else {
+            throw CustomASRModelError.duplicateBuiltInID(trimmedID)
+        }
+        if let dir = spec.modelDir {
+            if dir.isEmpty || dir.contains("/") || dir.contains("\\") || dir.contains("..") {
+                throw CustomASRModelError.invalidModelDir
+            }
+        }
+        for file in spec.files {
+            guard let raw = file.url,
+                  let url = URL(string: raw),
+                  url.scheme?.lowercased() == "https",
+                  let host = url.host?.lowercased(),
+                  host == "huggingface.co" || host.hasSuffix(".huggingface.co") || host == "hf.co" else {
+                throw CustomASRModelError.invalidURL(file.url ?? "")
+            }
+        }
+
+        stateLock.lock()
+        var nextCustom = _customModels.filter { $0.id != trimmedID }
+        nextCustom.append(spec)
+        let merged = Self.mergeModels(builtIn: builtInModels, custom: nextCustom)
+        _customModels = nextCustom
+        _models = merged.models
+        _modelsByID = merged.byID
+        stateLock.unlock()
+
+        try persistCustomModels(nextCustom)
+    }
+
+    func removeCustomModel(id: String) throws {
+        stateLock.lock()
+        let nextCustom = _customModels.filter { $0.id != id }
+        let changed = nextCustom.count != _customModels.count
+        if changed {
+            let merged = Self.mergeModels(builtIn: builtInModels, custom: nextCustom)
+            _customModels = nextCustom
+            _models = merged.models
+            _modelsByID = merged.byID
+        }
+        stateLock.unlock()
+
+        if changed {
+            try persistCustomModels(nextCustom)
+        }
+    }
+
+    func reloadCustomModels() {
+        let loaded = Self.loadCustomModels(from: customModelsFileURL)
+        stateLock.lock()
+        _customModels = loaded
+        let merged = Self.mergeModels(builtIn: builtInModels, custom: loaded)
+        _models = merged.models
+        _modelsByID = merged.byID
+        stateLock.unlock()
+    }
+
+    private func persistCustomModels(_ custom: [ASRModelSpec]) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let doc = CustomASRModelsDocument(version: 1, models: custom)
+        let data = try encoder.encode(doc)
+        let parent = customModelsFileURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        try data.write(to: customModelsFileURL, options: [.atomic])
+    }
+
+    private static func loadCustomModels(from url: URL) -> [ASRModelSpec] {
+        guard let data = try? Data(contentsOf: url),
+              let doc = try? JSONDecoder().decode(CustomASRModelsDocument.self, from: data) else {
+            return []
+        }
+        return doc.models
+    }
+
+    private static func mergeModels(
+        builtIn: [ASRModelSpec],
+        custom: [ASRModelSpec]
+    ) -> (models: [ASRModelSpec], byID: [String: ASRModelSpec]) {
+        var combined: [ASRModelSpec] = []
+        var byID: [String: ASRModelSpec] = [:]
+        for model in builtIn {
+            if byID[model.id] == nil {
+                combined.append(model)
+                byID[model.id] = model
+            }
+        }
+        for model in custom {
+            if byID[model.id] == nil {
+                combined.append(model)
+                byID[model.id] = model
+            }
+        }
+        return (combined, byID)
+    }
+
+    func modelDirectoryURL(for model: ASRModelSpec) -> URL? {
+        guard let dirName = model.modelDir?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !dirName.isEmpty else {
+            return nil
+        }
+        return modelsRootURL.appendingPathComponent(dirName, isDirectory: true)
+    }
+
+    func isModelInstalled(
+        _ model: ASRModelSpec,
+        appleSupportedLocales: Set<String> = [],
+        localeID: String? = nil,
+        checkCloudKey: Bool = true
+    ) -> Bool {
+        if model.isCloud {
+            guard checkCloudKey else { return true }
+            return model.cloudProvider.map { KeychainHelper.hasAPIKey(for: $0) } ?? false
+        }
+
+        if model.runtime == "apple_speech" {
+            return isAppleSpeechAvailable(
+                for: localeID,
+                appleSupportedLocales: appleSupportedLocales
+            )
+        }
+
+        guard let directory = modelDirectoryURL(for: model),
+              !model.files.isEmpty else {
+            return false
+        }
+
+        let fm = FileManager.default
+        for file in model.files {
+            let fileURL = directory.appendingPathComponent(file.filename)
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: fileURL.path, isDirectory: &isDir),
+                  !isDir.boolValue,
+                  let attributes = try? fm.attributesOfItem(atPath: fileURL.path),
+                  let fileSize = attributes[.size] as? NSNumber,
+                  fileSize.int64Value > 0 else {
+                return false
+            }
+        }
+        return true
+    }
+
+    func installedDiskBytes(for model: ASRModelSpec) -> Int64 {
+        guard let directory = modelDirectoryURL(for: model),
+              !model.files.isEmpty else {
+            return 0
+        }
+        let fm = FileManager.default
+        var total: Int64 = 0
+        for file in model.files {
+            let fileURL = directory.appendingPathComponent(file.filename)
+            if let attributes = try? fm.attributesOfItem(atPath: fileURL.path),
+               let fileSize = attributes[.size] as? NSNumber {
+                total += max(0, fileSize.int64Value)
+            }
+        }
+        return total
+    }
+
+    func models(
+        compatibleWith languageID: String,
+        appleSupportedLocales: Set<String> = []
+    ) -> [ASRModelSpec] {
+        let normalized = normalizedLanguageID(languageID)
+        return models.filter { model in
+            guard model.supports(languageID: normalized) else { return false }
+            if model.runtime == "apple_speech" && !appleSupportedLocales.isEmpty {
+                return isAppleSpeechAvailable(
+                    for: normalized,
+                    appleSupportedLocales: appleSupportedLocales
+                )
+            }
+            return true
+        }
+    }
+
+    func fastLocalLiveModels() -> [ASRModelSpec] {
+        models.filter { $0.isLocal && $0.fastLiveEligible }
+    }
+
+    func resolveEffectiveFinalModel(
+        for languageID: String,
+        settings: AppSettings,
+        appleSupportedLocales: Set<String> = []
+    ) -> ASRModelSpec {
+        let normalized = normalizedLanguageID(languageID)
+
+        if let chosenID = settings.selectedModelID(for: normalized),
+           let chosen = model(id: chosenID),
+           chosen.supports(languageID: normalized),
+           isModelInstalled(
+               chosen,
+               appleSupportedLocales: appleSupportedLocales,
+               localeID: normalized,
+               checkCloudKey: true
+           ) {
+            return chosen
+        }
+
+        if let lang = language(id: normalized),
+           let defaultModel = model(id: lang.defaultModelId),
+           defaultModel.supports(languageID: normalized),
+           isModelInstalled(
+               defaultModel,
+               appleSupportedLocales: appleSupportedLocales,
+               localeID: normalized,
+               checkCloudKey: true
+           ) {
+            return defaultModel
+        }
+
+        let preferredFallbacks = [
+            "qwen3-asr-1.7b",
+            "qwen3-asr-0.6b",
+            "whisper-large-v3-turbo",
+            "granite-5.0-2b",
+            "qwen3-asr-1.7b-yue-hk",
+            "apple-speech"
+        ]
+        for fallbackID in preferredFallbacks {
+            if let fallback = model(id: fallbackID),
+               fallback.supports(languageID: normalized),
+               isModelInstalled(
+                   fallback,
+                   appleSupportedLocales: appleSupportedLocales,
+                   localeID: normalized,
+                   checkCloudKey: true
+               ) {
+                return fallback
+            }
+        }
+
+        if let anyInstalled = models.first(where: {
+            $0.isLocal &&
+            $0.supports(languageID: normalized) &&
+            isModelInstalled(
+                $0,
+                appleSupportedLocales: appleSupportedLocales,
+                localeID: normalized,
+                checkCloudKey: true
+            )
+        }) {
+            return anyInstalled
+        }
+
+        if let lang = language(id: normalized),
+           let defaultModel = model(id: lang.defaultModelId) {
+            return defaultModel
+        }
+        if let apple = model(id: "apple-speech") {
+            return apple
+        }
+        if let first = models.first {
+            return first
+        }
+        return Self.fallbackAppleSpeechModel
+    }
+
+    func resolveEffectiveLiveModel(
+        for languageID: String,
+        settings: AppSettings,
+        appleSupportedLocales: Set<String> = []
+    ) -> ASRModelSpec {
+        let normalized = normalizedLanguageID(languageID)
+        let finalModel = resolveEffectiveFinalModel(
+            for: normalized,
+            settings: settings,
+            appleSupportedLocales: appleSupportedLocales
+        )
+
+        guard settings.useFastLocalModelForLivePreview,
+              finalModel.isCloud || !finalModel.fastLiveEligible else {
+            return finalModel
+        }
+
+        let overrideID = settings.fastLivePreviewModelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !overrideID.isEmpty && overrideID != "auto" {
+            if let overrideModel = model(id: overrideID),
+               overrideModel.isLocal,
+               overrideModel.supports(languageID: normalized),
+               isModelInstalled(
+                   overrideModel,
+                   appleSupportedLocales: appleSupportedLocales,
+                   localeID: normalized,
+                   checkCloudKey: true
+               ) {
+                return overrideModel
+            }
+        }
+
+        let preferenceOrder = ["apple-speech", "cohere-transcribe-2.0-nano", "qwen3-asr-0.6b", "whisper-large-v3-turbo"]
+        for candidateID in preferenceOrder {
+            if let candidate = model(id: candidateID),
+               candidate.isLocal,
+               candidate.supports(languageID: normalized),
+               isModelInstalled(
+                   candidate,
+                   appleSupportedLocales: appleSupportedLocales,
+                   localeID: normalized,
+                   checkCloudKey: true
+               ) {
+                return candidate
+            }
+        }
+
+        if let otherFast = fastLocalLiveModels().first(where: {
+            $0.supports(languageID: normalized) &&
+            isModelInstalled(
+                $0,
+                appleSupportedLocales: appleSupportedLocales,
+                localeID: normalized,
+                checkCloudKey: true
+            )
+        }) {
+            return otherFast
+        }
+
+        return finalModel
+    }
+
+    func sanitizedFileComponent(_ raw: String) -> String {
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
+        var output = ""
+        var lastWasDash = false
+
+        for scalar in raw.unicodeScalars {
+            if allowed.contains(scalar) {
+                output.unicodeScalars.append(scalar)
+                lastWasDash = scalar == "-"
+            } else if !lastWasDash {
+                output.append("-")
+                lastWasDash = true
+            }
+        }
+
+        let trimmed = output.trimmingCharacters(in: CharacterSet(charactersIn: "-."))
+        return trimmed.isEmpty ? "model" : trimmed
+    }
+
+    private func isAppleSpeechAvailable(
+        for localeID: String?,
+        appleSupportedLocales: Set<String>
+    ) -> Bool {
+        let normalizedSupported = Set(appleSupportedLocales.map(Self.lookupKey))
+
+        guard let rawLocaleID = localeID?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawLocaleID.isEmpty else {
+            // In sandboxed shells where SpeechTranscriber locales may not load,
+            // treat Apple Speech as available rather than hiding system languages.
+            return true
+        }
+
+        let normalizedID = normalizedLanguageID(rawLocaleID)
+        let langSpec = languagesByID[normalizedID]
+
+        if let langSpec {
+            guard let appleLocale = langSpec.appleLocale, !appleLocale.isEmpty else {
+                return false
+            }
+            if normalizedSupported.isEmpty {
+                return true
+            }
+            if normalizedSupported.contains(Self.lookupKey(appleLocale)) {
+                return true
+            }
+            return langSpec.legacyAliases.contains {
+                normalizedSupported.contains(Self.lookupKey($0))
+            }
+        }
+
+        if normalizedSupported.isEmpty {
+            return true
+        }
+        return normalizedSupported.contains(Self.lookupKey(rawLocaleID))
+    }
+
+    private static func lookupKey(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "-", with: "_")
+            .lowercased()
+    }
+
+    private static func loadDocument(preferredURL: URL?) -> ASRCatalogDocument {
+        let decoder = JSONDecoder()
+        let candidates: [URL] = [
+            preferredURL,
+            defaultCatalogFileURL,
+            Bundle.main.url(forResource: "asr-catalog", withExtension: "json")
+        ].compactMap { $0 }
+
+        for url in candidates {
+            guard let data = try? Data(contentsOf: url),
+                  let document = try? decoder.decode(ASRCatalogDocument.self, from: data) else {
+                continue
+            }
+            return document
+        }
+
+        return ASRCatalogDocument(version: 1, languages: [], models: [])
+    }
+}

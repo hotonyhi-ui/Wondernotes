@@ -1,0 +1,102 @@
+import Foundation
+
+@main
+struct LectureNotesPathsTests {
+    private static var passed = 0
+    private static var failed = 0
+
+    private static func expect(_ condition: @autoclosure () -> Bool, _ message: String, line: Int = #line) {
+        if condition() {
+            passed += 1
+        } else {
+            failed += 1
+            fputs("FAIL (line \(line)): \(message)\n", stderr)
+        }
+    }
+
+    static func main() {
+        let root = LectureNotesPaths.projectRootURL
+        expect(
+            FileManager.default.fileExists(atPath: root.appendingPathComponent("asr-catalog.json").path)
+                || FileManager.default.fileExists(atPath: root.appendingPathComponent("build.sh").path)
+                || root.path.contains("Application Support/Lecture Notes"),
+            "project root resolves to a checkout or Application Support"
+        )
+        expect(
+            LectureNotesPaths.helperPath("lecture-recorder").hasPrefix(root.path)
+                || LectureNotesPaths.helperPath("lecture-recorder").contains(".app/Contents/Resources/"),
+            "helper path is derived from the checkout or app bundle"
+        )
+        expect(
+            LectureNotesPaths.recordingsDirectoryURL.path.hasPrefix(root.path),
+            "recordings live under the resolved project root"
+        )
+        expect(
+            LectureNotesPaths.modelsRootURL.path.hasPrefix(root.path),
+            "models live under the resolved project root"
+        )
+        expect(
+            LectureNotesPaths.templatesDirectoryURL.path.hasPrefix(root.path),
+            "templates live under the resolved project root"
+        )
+
+        let overrideRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ln-paths-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: overrideRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: overrideRoot) }
+        FileManager.default.createFile(
+            atPath: overrideRoot.appendingPathComponent("asr-catalog.json").path,
+            contents: Data("{}".utf8)
+        )
+        let overridden = LectureNotesPaths.resolveProjectRoot(
+            environment: ["LECTURE_NOTES_ROOT": overrideRoot.path],
+            executableURL: URL(fileURLWithPath: "/tmp/lecture-notes-app"),
+            bundleURL: URL(fileURLWithPath: "/tmp/Lecture Notes.app"),
+            currentDirectoryURL: URL(fileURLWithPath: "/tmp")
+        )
+        expect(
+            overridden.standardizedFileURL.path == overrideRoot.standardizedFileURL.path,
+            "LECTURE_NOTES_ROOT overrides discovery"
+        )
+
+        let checkout = LectureNotesPaths.resolveProjectRoot(
+            environment: [:],
+            executableURL: root.appendingPathComponent("lecture-notes-app"),
+            bundleURL: root,
+            currentDirectoryURL: root
+        )
+        expect(
+            checkout.standardizedFileURL.path == root.standardizedFileURL.path
+                || FileManager.default.fileExists(atPath: checkout.appendingPathComponent("asr-catalog.json").path),
+            "checkout discovery finds asr-catalog.json"
+        )
+
+        let scannedFiles = [
+            "LectureNotesApp.swift",
+            "ASRModelCatalog.swift",
+            "AppSettings.swift",
+            "LectureRecorder.swift",
+            "TemplateStore.swift",
+            "TranscribeRecording.swift",
+            "asr-transcribe",
+            "manage-asr-servers",
+            "tests/test_asr_backend.py",
+            "tests/test_word_aligner.swift",
+            "tests/test_lecture_document_exporter.swift",
+        ]
+        for relative in scannedFiles {
+            let url = root.appendingPathComponent(relative)
+            guard let text = try? String(contentsOf: url, encoding: .utf8) else {
+                expect(false, "could not read \(relative)")
+                continue
+            }
+            expect(!text.contains("/Users/tony"), "\(relative) has no hardcoded /Users/tony path")
+        }
+
+        if failed > 0 {
+            fputs("FAILED: \(failed) failed, \(passed) passed\n", stderr)
+            exit(1)
+        }
+        print("OK: all \(passed) assertions passed")
+    }
+}
