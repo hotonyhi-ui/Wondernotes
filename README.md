@@ -25,14 +25,14 @@ This project is built with `build.sh` and `swiftc`. There is no `.xcodeproj` or 
 
 ## Install from GitHub Releases
 
-1. Download the `Lecture-Notes-1.0.1-macos-arm64.zip` archive from the latest GitHub Release.
+1. Download `Lecture-Notes-1.0.1-macos-arm64.dmg` from the latest GitHub Release (a `.zip` archive is also attached).
 2. Verify the published SHA-256 checksum:
 
 ```bash
-shasum -a 256 Lecture-Notes-1.0.1-macos-arm64.zip
+shasum -a 256 Lecture-Notes-1.0.1-macos-arm64.dmg
 ```
 
-3. Unzip the archive and move `Lecture Notes.app` to `/Applications/`.
+3. Open the `.dmg` and drag `Lecture Notes.app` into **Applications**.
 4. The first public build is ad-hoc signed and not notarized, so macOS Gatekeeper will block the first launch. On macOS 15 Sequoia and macOS 26 Tahoe, Control-click → Open is no longer available. Use one of these methods:
    1. Open the app once, dismiss the warning, then go to **System Settings → Privacy & Security** and click **Open Anyway**.
    2. After verifying the checksum, remove the quarantine flag:
