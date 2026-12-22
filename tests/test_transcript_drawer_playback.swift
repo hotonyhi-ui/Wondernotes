@@ -62,6 +62,21 @@ struct TranscriptDrawerPlaybackTests {
         drawer.updateTranscript(sample, isLive: false)
         drawer.updatePlaybackPosition(currentTime: 1.5, duration: 10.0, isPlaying: false)
         expect(!drawer.isLive, "drawer switched cleanly back to saved transcript")
+        expect(drawer.playbackWordTokenCount > 0, "saved transcript builds playback word tokens")
+        expect(drawer.playbackHighlightIsActive, "saved transcript highlights words during playback")
+
+        // 5. Placeholder text must not highlight words while audio plays
+        let placeholder = "No transcript saved yet. Click Make note to transcribe this recording."
+        drawer.clearPlaybackHighlight()
+        drawer.updateTranscript(placeholder, isLive: false)
+        drawer.updatePlaybackPosition(currentTime: 2.0, duration: 10.0, isPlaying: true)
+        expect(drawer.playbackWordTokenCount == 0, "placeholder transcript has no playback word tokens")
+        expect(!drawer.playbackHighlightIsActive, "placeholder transcript does not highlight words")
+
+        drawer.updateTranscript(sample, isLive: false)
+        drawer.updatePlaybackPosition(currentTime: 2.0, duration: 10.0, isPlaying: true)
+        expect(drawer.playbackWordTokenCount > 0, "real transcript restores playback word tokens")
+        expect(drawer.playbackHighlightIsActive, "real transcript still highlights words during playback")
 
         if failed > 0 {
             fputs("FAILED: \(failed) failed, \(passed) passed\n", stderr)

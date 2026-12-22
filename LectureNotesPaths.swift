@@ -17,14 +17,73 @@ enum LectureNotesPaths {
     }
 
     static var resourcesURL: URL {
-        let bundleURL = Bundle.main.bundleURL
-        if bundleURL.pathExtension == "app",
-           let resourceURL = Bundle.main.resourceURL,
-           FileManager.default.fileExists(atPath: resourceURL.appendingPathComponent("asr-catalog.json").path)
-            || FileManager.default.fileExists(atPath: resourceURL.appendingPathComponent("lecture-recorder").path) {
+        resolveResourcesURL(
+            bundleURL: Bundle.main.bundleURL,
+            resourceURL: Bundle.main.resourceURL,
+            executableURL: Bundle.main.executableURL
+                ?? URL(fileURLWithPath: CommandLine.arguments[0]),
+            projectRootURL: projectRootURL
+        )
+    }
+
+    /// Helpers copied into `Contents/Resources` report that folder as `Bundle.main`,
+    /// not the enclosing `.app`. Resolve the catalog from the real resources directory.
+    static func resolveResourcesURL(
+        bundleURL: URL,
+        resourceURL: URL?,
+        executableURL: URL,
+        projectRootURL: URL
+    ) -> URL {
+        let fm = FileManager.default
+        func hasBundleResources(_ url: URL) -> Bool {
+            fm.fileExists(atPath: url.appendingPathComponent("asr-catalog.json").path)
+                || fm.fileExists(atPath: url.appendingPathComponent("lecture-recorder").path)
+        }
+
+        if let resourceURL, hasBundleResources(resourceURL) {
             return resourceURL
         }
+
+        let starts = [executableURL, bundleURL, resourceURL].compactMap { $0 }
+        for start in starts {
+            if let found = enclosingAppResources(from: start), hasBundleResources(found) {
+                return found
+            }
+            var current = start.standardizedFileURL
+            var isDirectory: ObjCBool = false
+            if fm.fileExists(atPath: current.path, isDirectory: &isDirectory), !isDirectory.boolValue {
+                current = current.deletingLastPathComponent()
+            }
+            if current.lastPathComponent == "Resources", hasBundleResources(current) {
+                return current
+            }
+        }
         return projectRootURL
+    }
+
+    private static func enclosingAppResources(from start: URL) -> URL? {
+        var current = start.standardizedFileURL
+        var isDirectory: ObjCBool = false
+        if FileManager.default.fileExists(atPath: current.path, isDirectory: &isDirectory), !isDirectory.boolValue {
+            current = current.deletingLastPathComponent()
+        }
+        for _ in 0..<8 {
+            if current.pathExtension == "app" {
+                return current.appendingPathComponent("Contents/Resources", isDirectory: true)
+            }
+            if current.lastPathComponent == "Contents" {
+                let appURL = current.deletingLastPathComponent()
+                if appURL.pathExtension == "app" {
+                    return current.appendingPathComponent("Resources", isDirectory: true)
+                }
+            }
+            let parent = current.deletingLastPathComponent()
+            if parent.path == current.path {
+                break
+            }
+            current = parent
+        }
+        return nil
     }
 
     static var recordingsDirectoryURL: URL {

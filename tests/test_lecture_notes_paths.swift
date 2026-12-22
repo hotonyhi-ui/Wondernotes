@@ -71,6 +71,53 @@ struct LectureNotesPathsTests {
             "checkout discovery finds asr-catalog.json"
         )
 
+        let fakeApp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ln-app-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("Lecture Notes.app", isDirectory: true)
+        let fakeResources = fakeApp.appendingPathComponent("Contents/Resources", isDirectory: true)
+        try? FileManager.default.createDirectory(at: fakeResources, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: fakeApp.deletingLastPathComponent()) }
+        FileManager.default.createFile(
+            atPath: fakeResources.appendingPathComponent("asr-catalog.json").path,
+            contents: Data("{}".utf8)
+        )
+        FileManager.default.createFile(
+            atPath: fakeResources.appendingPathComponent("lecture-recorder").path,
+            contents: Data()
+        )
+        let supportRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ln-support-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: supportRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: supportRoot) }
+
+        let helperResources = LectureNotesPaths.resolveResourcesURL(
+            bundleURL: fakeResources,
+            resourceURL: fakeResources,
+            executableURL: fakeResources.appendingPathComponent("transcribe-recording"),
+            projectRootURL: supportRoot
+        )
+        expect(
+            helperResources.standardizedFileURL.path == fakeResources.standardizedFileURL.path,
+            "helper launched from Contents/Resources still finds the app catalog"
+        )
+        expect(
+            FileManager.default.fileExists(
+                atPath: helperResources.appendingPathComponent("asr-catalog.json").path
+            ),
+            "resolved helper resources contain asr-catalog.json"
+        )
+
+        let appResources = LectureNotesPaths.resolveResourcesURL(
+            bundleURL: fakeApp,
+            resourceURL: fakeResources,
+            executableURL: fakeApp.appendingPathComponent("Contents/MacOS/lecture-notes-app"),
+            projectRootURL: supportRoot
+        )
+        expect(
+            appResources.standardizedFileURL.path == fakeResources.standardizedFileURL.path,
+            "main app bundle resolves Contents/Resources"
+        )
+
         let scannedFiles = [
             "LectureNotesApp.swift",
             "ASRModelCatalog.swift",

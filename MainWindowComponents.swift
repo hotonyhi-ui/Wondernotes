@@ -1913,6 +1913,8 @@ final class TranscriptDrawerView: NSView {
     private var copyResetWorkItem: DispatchWorkItem?
     private(set) var isLive: Bool = false
     private(set) var currentTranscript: String = ""
+    var playbackWordTokenCount: Int { playbackWordTokens.count }
+    var playbackHighlightIsActive: Bool { isHighlightActive }
 
     private var timedSegments: [TranscriptTimedSegment]?
     private var alignedWordTokens: [TranscriptWordToken]?
@@ -2415,6 +2417,12 @@ final class TranscriptDrawerView: NSView {
 
     private func rebuildCuesIfPossible() {
         guard !isLive else {
+            playbackCues = []
+            playbackWordTokens = []
+            return
+        }
+        if MainWindowLayout.isPlaceholderTranscript(currentTranscript) {
+            alignedWordTokens = nil
             playbackCues = []
             playbackWordTokens = []
             return

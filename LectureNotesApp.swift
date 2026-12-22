@@ -3963,6 +3963,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     ) {
         cancelWordAlignment()
         guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !MainWindowLayout.isPlaceholderTranscript(transcript),
               FileManager.default.fileExists(atPath: audioURL.path) else {
             return
         }
@@ -4419,6 +4420,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                 }
             } else {
                 transcriptDrawerView.setTimedSegments(nil)
+                transcriptDrawerView.clearPlaybackHighlight()
                 let fallback = lecture.hasAudio
                     ? "No transcript saved yet. Click Make note to transcribe this recording."
                     : "No transcript available."
@@ -5901,6 +5903,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                 )
                 if result.code == 0, let saved = try? String(contentsOf: output, encoding: .utf8) {
                     text = saved.trimmingCharacters(in: .whitespacesAndNewlines)
+                } else if result.code != 0 {
+                    let detail = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
+                    appendLiveLog("chunk transcribe failed (\(result.code)): \(detail)")
                 }
                 if text == "(no speech recognized)" { text = "" }
             }
