@@ -92,6 +92,11 @@ enum MainWindowLayout {
         return status.hasSuffix("failed.")
     }
 
+    static func makeNoteSkipStatus(hasRecordingFile: Bool, isBusy: Bool, isRecording: Bool) -> String? {
+        guard !isBusy, !isRecording else { return nil }
+        return hasRecordingFile ? nil : "Make note could not start."
+    }
+
     static let notesHeaderShowsSpacePopup = true
     static let notesHeaderShowsLanguagePopup = false
     static let notesHeaderShowsModelPopup = false

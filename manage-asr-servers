@@ -69,13 +69,29 @@ def _lsof_bin() -> str:
     return shutil.which("lsof") or "/usr/sbin/lsof"
 
 
-def load_catalog(catalog_path: Path = CATALOG_PATH) -> dict[str, Any]:
-    data = json.loads(catalog_path.read_text(encoding="utf-8"))
-    custom_path = catalog_path.with_name("custom-asr-models.json")
-    if custom_path.is_file():
+def load_catalog(
+    catalog_path: Path | None = None,
+    custom_models_path: Path | None = None,
+) -> dict[str, Any]:
+    resolved_catalog = CATALOG_PATH if catalog_path is None else catalog_path
+    data = json.loads(resolved_catalog.read_text(encoding="utf-8"))
+    if custom_models_path is not None:
+        candidates = [custom_models_path]
+    else:
+        candidates = []
+        if resolved_catalog.resolve() == CATALOG_PATH.resolve():
+            candidates.append(ROOT / "custom-asr-models.json")
+        candidates.append(resolved_catalog.with_name("custom-asr-models.json"))
+
+    seen_paths: set[Path] = set()
+    existing_ids = {m.get("id") for m in data.get("models", [])}
+    for custom_path in candidates:
+        resolved_custom = custom_path.resolve()
+        if resolved_custom in seen_paths or not custom_path.is_file():
+            continue
+        seen_paths.add(resolved_custom)
         try:
             custom_data = json.loads(custom_path.read_text(encoding="utf-8"))
-            existing_ids = {m.get("id") for m in data.get("models", [])}
             for model in custom_data.get("models", []):
                 mid = model.get("id")
                 if mid and mid not in existing_ids:
@@ -87,11 +103,19 @@ def load_catalog(catalog_path: Path = CATALOG_PATH) -> dict[str, Any]:
 
 
 def build_servers(
-    catalog_path: Path = CATALOG_PATH,
-    models_dir: Path = MODELS_DIR,
+    catalog_path: Path | None = None,
+    models_dir: Path | None = None,
+    custom_models_path: Path | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Build server registry keyed by serverKey for every catalog model with serverKey and port."""
-    catalog = load_catalog(catalog_path)
+    resolved_catalog = CATALOG_PATH if catalog_path is None else catalog_path
+    resolved_models_dir = MODELS_DIR if models_dir is None else models_dir
+    resolved_custom_path = custom_models_path
+    if resolved_custom_path is None and not resolved_catalog.with_name("custom-asr-models.json").is_file():
+        candidate = resolved_models_dir.parent / "custom-asr-models.json"
+        if candidate.is_file():
+            resolved_custom_path = candidate
+    catalog = load_catalog(resolved_catalog, custom_models_path=resolved_custom_path)
     servers: dict[str, dict[str, Any]] = {}
     for model in catalog.get("models", []):
         server_key = model.get("serverKey")
@@ -107,7 +131,7 @@ def build_servers(
             "model_id": model["id"],
             "name": model.get("name") or server_key,
             "port": int(port),
-            "dir": models_dir / model_dir_name,
+            "dir": resolved_models_dir / model_dir_name,
             "pidfile": pidfile,
             "last_used": ".last-used",
             "files": files,

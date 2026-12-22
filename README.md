@@ -25,11 +25,11 @@ This project is built with `build.sh` and `swiftc`. There is no `.xcodeproj` or 
 
 ## Install from GitHub Releases
 
-1. Download the `Lecture-Notes-1.0.0-macos-arm64.zip` archive from the latest GitHub Release.
+1. Download the `Lecture-Notes-1.0.1-macos-arm64.zip` archive from the latest GitHub Release.
 2. Verify the published SHA-256 checksum:
 
 ```bash
-shasum -a 256 Lecture-Notes-1.0.0-macos-arm64.zip
+shasum -a 256 Lecture-Notes-1.0.1-macos-arm64.zip
 ```
 
 3. Unzip the archive and move `Lecture Notes.app` to `/Applications/`.

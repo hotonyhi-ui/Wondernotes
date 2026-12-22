@@ -2267,6 +2267,15 @@ final class TranscriptDrawerView: NSView {
         if text != currentTranscript {
             currentTranscript = text
             rebuildCuesIfPossible()
+            if playbackWordTokens.isEmpty && isHighlightActive {
+                isHighlightActive = false
+                currentPlaybackState = TranscriptPlaybackState(
+                    spokenPrefixLength: 0,
+                    activeWordIndex: nil,
+                    scrollAnchorWordIndex: nil
+                )
+                playbackTextView.setHighlightedWordRects([])
+            }
             playbackTextView.isSeekClickEnabled = !isLive && !playbackWordTokens.isEmpty
             applyBaseTranscriptAttributedString()
             if isHighlightActive {

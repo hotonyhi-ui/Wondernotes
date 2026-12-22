@@ -91,17 +91,22 @@ jobs:
       - name: Package app
         run: |
           set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          ZIP_NAME="Lecture-Notes-${VERSION}-macos-arm64.zip"
           mkdir -p dist
-          ditto -c -k --keepParent "Lecture Notes.app" "dist/Lecture-Notes-1.0.0-macos-arm64.zip"
-          shasum -a 256 "dist/Lecture-Notes-1.0.0-macos-arm64.zip" | tee dist/SHA256SUMS
+          ditto -c -k --keepParent "Lecture Notes.app" "dist/${ZIP_NAME}"
+          (cd dist && shasum -a 256 "${ZIP_NAME}" > SHA256SUMS)
+          cat dist/SHA256SUMS
 
       - name: Create GitHub Release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          ZIP_NAME="Lecture-Notes-${VERSION}-macos-arm64.zip"
           gh release create "${GITHUB_REF_NAME}" \
-            "dist/Lecture-Notes-1.0.0-macos-arm64.zip" \
+            "dist/${ZIP_NAME}" \
             dist/SHA256SUMS \
             --title "${GITHUB_REF_NAME}" \
             --notes "Ad-hoc signed macOS arm64 build. Verify SHA256SUMS before opening. External llama-server and model weights are not included."

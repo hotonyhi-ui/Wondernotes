@@ -78,6 +78,11 @@ struct TranscriptDrawerPlaybackTests {
         expect(drawer.playbackWordTokenCount > 0, "real transcript restores playback word tokens")
         expect(drawer.playbackHighlightIsActive, "real transcript still highlights words during playback")
 
+        // 6. Switching directly to placeholder text without clearPlaybackHighlight() must clear active highlight
+        drawer.updateTranscript(placeholder, isLive: false)
+        expect(drawer.playbackWordTokenCount == 0, "direct switch to placeholder clears playback word tokens")
+        expect(!drawer.playbackHighlightIsActive, "direct switch to placeholder clears active playback highlight")
+
         if failed > 0 {
             fputs("FAILED: \(failed) failed, \(passed) passed\n", stderr)
             exit(1)

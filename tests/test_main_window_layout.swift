@@ -67,6 +67,37 @@ struct MainWindowLayoutTests {
             "non-summary make-note status leaves the inspector closed"
         )
 
+        expectEqual(
+            MainWindowLayout.makeNoteSkipStatus(hasRecordingFile: false, isBusy: false, isRecording: false),
+            "Make note could not start.",
+            "missing recording when idle reports Make note could not start"
+        )
+        expectEqual(
+            MainWindowLayout.makeNoteSkipStatus(hasRecordingFile: true, isBusy: true, isRecording: false),
+            nil,
+            "busy pipeline preserves active status"
+        )
+        expectEqual(
+            MainWindowLayout.makeNoteSkipStatus(hasRecordingFile: false, isBusy: true, isRecording: false),
+            nil,
+            "busy pipeline without recording preserves active status"
+        )
+        expectEqual(
+            MainWindowLayout.makeNoteSkipStatus(hasRecordingFile: true, isBusy: false, isRecording: true),
+            nil,
+            "active recording preserves active status"
+        )
+        expectEqual(
+            MainWindowLayout.makeNoteSkipStatus(hasRecordingFile: false, isBusy: false, isRecording: true),
+            nil,
+            "active recording without recording file preserves active status"
+        )
+        expectEqual(
+            MainWindowLayout.makeNoteSkipStatus(hasRecordingFile: true, isBusy: false, isRecording: false),
+            nil,
+            "ready state has no skip status"
+        )
+
         if failed > 0 {
             fputs("\(failed) failed, \(passed) passed\n", stderr)
             exit(1)

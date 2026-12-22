@@ -132,6 +132,68 @@ class TestCatalogSchema(unittest.TestCase):
             self.assertEqual(servers["hf-test-owner-custom-asr"]["port"], 8190)
             self.assertEqual(mgr_mod.resolve_server_key("hf-test-owner-custom-asr", servers), "hf-test-owner-custom-asr")
 
+    def test_custom_models_loaded_from_project_root_when_catalog_is_in_app_bundle(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            fake_resources = tmp_path / "Lecture Notes.app" / "Contents" / "Resources"
+            fake_resources.mkdir(parents=True)
+            fake_catalog = fake_resources / "asr-catalog.json"
+            fake_catalog.write_text(CATALOG_PATH.read_text(encoding="utf-8"), encoding="utf-8")
+
+            support_root = tmp_path / "support"
+            (support_root / "models").mkdir(parents=True)
+            custom_model = {
+                "id": "hf-installed-app-custom-asr",
+                "name": "Installed App Custom HF ASR",
+                "shortName": "Installed Custom",
+                "kind": "local",
+                "runtime": "llama_audio_transcriptions",
+                "provider": None,
+                "apiModel": None,
+                "serverKey": "hf-installed-app-custom-asr",
+                "port": 8191,
+                "modelDir": "hf-installed-app-custom-asr",
+                "promptStyle": None,
+                "chunkSeconds": 30,
+                "files": [
+                    {
+                        "filename": "custom-q8_0.gguf",
+                        "role": "model",
+                        "url": "https://huggingface.co/test-owner/custom-asr/resolve/main/custom-q8_0.gguf",
+                        "sizeBytes": 123456,
+                        "sha256": None,
+                    }
+                ],
+                "supportedLanguages": ["*"],
+                "fastLiveEligible": True,
+                "diskSizeBytes": 123456,
+                "downloadable": True,
+                "summary": "Custom Hugging Face model loaded from Application Support.",
+            }
+            (support_root / "custom-asr-models.json").write_text(
+                json.dumps({"version": 1, "models": [custom_model]}),
+                encoding="utf-8",
+            )
+
+            with (
+                mock.patch.object(asr_mod, "CATALOG_PATH", fake_catalog),
+                mock.patch.object(asr_mod, "ROOT", support_root),
+            ):
+                loaded_asr = asr_mod.load_catalog()
+                found = asr_mod.find_model(loaded_asr, "hf-installed-app-custom-asr")
+                self.assertEqual(found["port"], 8191)
+
+            with (
+                mock.patch.object(mgr_mod, "CATALOG_PATH", fake_catalog),
+                mock.patch.object(mgr_mod, "ROOT", support_root),
+            ):
+                loaded_mgr = mgr_mod.load_catalog()
+                self.assertTrue(any(m.get("id") == "hf-installed-app-custom-asr" for m in loaded_mgr.get("models", [])))
+
+            servers = mgr_mod.build_servers(catalog_path=fake_catalog, models_dir=support_root / "models")
+            self.assertIn("hf-installed-app-custom-asr", servers)
+            self.assertEqual(servers["hf-installed-app-custom-asr"]["port"], 8191)
+
     def test_models_schema_urls_and_sha256(self) -> None:
         models = self.catalog["models"]
         self.assertGreaterEqual(len(models), 12)

@@ -2839,12 +2839,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let targetLectureID = selectedLectureID
         let targetLecture = targetLectureID.flatMap { libraryStore.lecture(id: $0) }
         let targetRecordingURL = targetLecture.flatMap { libraryStore.url(forFileName: $0.audioFileName) } ?? recordingURL
+        let hasRecordingFile = targetRecordingURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
         guard let targetRecordingURL,
-              FileManager.default.fileExists(atPath: targetRecordingURL.path),
+              hasRecordingFile,
               !busy,
               recorder == nil else {
-            appendLiveLog("makeNote skipped: recording=\(targetRecordingURL?.path ?? "nil") exists=\(targetRecordingURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false) busy=\(busy) recorder=\(recorder != nil) selected=\(selectedLectureID ?? "nil")")
-            setStatus("Make note could not start.")
+            appendLiveLog("makeNote skipped: recording=\(targetRecordingURL?.path ?? "nil") exists=\(hasRecordingFile) busy=\(busy) recorder=\(recorder != nil) selected=\(selectedLectureID ?? "nil")")
+            if let skipStatus = MainWindowLayout.makeNoteSkipStatus(
+                hasRecordingFile: hasRecordingFile,
+                isBusy: busy,
+                isRecording: recorder != nil
+            ) {
+                setStatus(skipStatus)
+            }
             return
         }
         flushDisplayedEdits()
