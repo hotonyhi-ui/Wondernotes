@@ -1702,6 +1702,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         scheduleSummaryTestIfRequested()
         schedulePaneModeTestIfRequested()
         scheduleSelectLectureTestIfRequested()
+        scheduleMakeNoteTestIfRequested()
         let previousNotesFolder = settings.storedNotesFolderPath
         _ = settings.ensureNotesFolderExists()
         promptForNotesFolderIfNeeded()
@@ -1761,6 +1762,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
               !lectureID.isEmpty else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
             self?.selectLecture(id: lectureID)
+        }
+    }
+
+    /// Test only: LECTURE_NOTES_TEST_MAKE_NOTE=1 runs Make note shortly after launch.
+    private func scheduleMakeNoteTestIfRequested() {
+        guard ProcessInfo.processInfo.environment["LECTURE_NOTES_TEST_MAKE_NOTE"] == "1" else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+            guard let self else { return }
+            self.appendLiveLog("test hook: calling makeNote; selected=\(self.selectedLectureID ?? "nil") busy=\(self.busy) recorder=\(self.recorder != nil)")
+            self.makeNote()
         }
     }
 
@@ -2532,7 +2543,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             || env["LECTURE_NOTES_TEST_SEARCH"] != nil
             || env["LECTURE_NOTES_TEST_SUMMARY"] != nil
             || env["LECTURE_NOTES_TEST_SELECT_LECTURE"] != nil
-            || env["LECTURE_NOTES_TEST_PANE_MODE"] != nil {
+            || env["LECTURE_NOTES_TEST_PANE_MODE"] != nil
+            || env["LECTURE_NOTES_TEST_MAKE_NOTE"] != nil {
             settings.hasChosenNotesFolder = true
             _ = settings.ensureNotesFolderExists()
             return
@@ -2831,6 +2843,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
               FileManager.default.fileExists(atPath: targetRecordingURL.path),
               !busy,
               recorder == nil else {
+            appendLiveLog("makeNote skipped: recording=\(targetRecordingURL?.path ?? "nil") exists=\(targetRecordingURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false) busy=\(busy) recorder=\(recorder != nil) selected=\(selectedLectureID ?? "nil")")
+            setStatus("Make note could not start.")
             return
         }
         flushDisplayedEdits()
