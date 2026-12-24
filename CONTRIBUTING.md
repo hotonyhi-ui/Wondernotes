@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for helping with Lecture Notes.
+Thanks for helping with Stillnote.
 
 1. Open an issue before large changes.
 2. Keep `signing/`, `models/`, `tools/`, and `recordings/` out of commits.

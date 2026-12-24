@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT"
 
-APP_BUNDLE="$ROOT/Lecture Notes.app"
+APP_BUNDLE="$ROOT/Stillnote.app"
 SIGN_IDENTITY="Lecture Notes Local Signing"
 EXPECTED_REQ='designated => identifier "com.tony.lecturenotes" and certificate root = H"789e8dfb82fb11707ab7196cb41d2a86f00184bb"'
 
@@ -51,7 +51,8 @@ swiftc -O -parse-as-library -target arm64-apple-macos26.0 "$ROOT/TranscribeRecor
 echo "Compiling SummarizeTranscript.swift -> summarize-transcript..."
 swiftc -O -parse-as-library -target arm64-apple-macos26.0 "$ROOT/SummarizeTranscript.swift" -o "$ROOT/summarize-transcript"
 
-echo "Updating Lecture Notes.app bundle..."
+echo "Updating Stillnote.app bundle..."
+mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 cp "$ROOT/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
 cp "$ROOT/lecture-notes-app" "$APP_BUNDLE/Contents/MacOS/lecture-notes-app"
 cp "$ROOT/save-lecture-note" "$APP_BUNDLE/Contents/Resources/save-lecture-note"
@@ -75,7 +76,7 @@ chmod +x \
   "$APP_BUNDLE/Contents/Resources/transcribe-recording" \
   "$APP_BUNDLE/Contents/Resources/summarize-transcript"
 
-echo "Signing Lecture Notes.app with \"$SIGN_IDENTITY\"..."
+echo "Signing Stillnote.app with \"$SIGN_IDENTITY\"..."
 codesign --force --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
 
 echo "Verifying code signature and designated requirement..."

@@ -856,7 +856,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             backing: .buffered,
             defer: false
         )
-        window.title = "Lecture Notes"
+        window.title = "Stillnote"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isMovableByWindowBackground = false
@@ -1865,7 +1865,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         settingsItem.target = self
         appMenu.addItem(settingsItem)
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Quit Lecture Notes", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: "Quit Stillnote", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
 
         let fileItem = NSMenuItem()
@@ -1931,7 +1931,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         mainMenu.addItem(windowItem)
         let windowMenu = NSMenu(title: "Window")
         windowMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
-        let showItem = NSMenuItem(title: "Show Lecture Notes", action: #selector(showMainWindowAction), keyEquivalent: "")
+        let showItem = NSMenuItem(title: "Show Stillnote", action: #selector(showMainWindowAction), keyEquivalent: "")
         showItem.target = self
         windowMenu.addItem(showItem)
         windowItem.submenu = windowMenu

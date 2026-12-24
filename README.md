@@ -1,6 +1,6 @@
-# Lecture Notes
+# Stillnote
 
-Lecture Notes is a native macOS Swift/AppKit app (`com.tony.lecturenotes`) that records your Mac's system playback audio with ScreenCaptureKit, transcribes English, Mandarin, and Cantonese locally, generates on-device summaries with Apple Foundation Models, and saves Markdown notes into a folder or Obsidian vault.
+Stillnote (formerly Lecture Notes) is a native macOS Swift/AppKit app (`com.tony.lecturenotes`) that records your Mac's system playback audio with ScreenCaptureKit, transcribes English, Mandarin, and Cantonese locally, generates on-device summaries with Apple Foundation Models, and saves Markdown notes into a folder or Obsidian vault.
 
 <!-- Add a screenshot or short demo GIF here later. Do not commit a broken image URL. -->
 
@@ -17,7 +17,7 @@ Lecture Notes is a native macOS Swift/AppKit app (`com.tony.lecturenotes`) that 
 - Apple Silicon Mac (`arm64`)
 - macOS 26.0 or later
 - Apple Intelligence capable Mac, with Apple Intelligence turned on, for on-device Foundation Models summaries
-- Screen & System Audio Recording permission for Lecture Notes
+- Screen & System Audio Recording permission for Stillnote
 - Xcode 27 or the matching Swift 6.4 toolchain to build from source
 - Python 3 for the bundled helper scripts
 
@@ -25,20 +25,20 @@ This project is built with `build.sh` and `swiftc`. There is no `.xcodeproj` or 
 
 ## Install from GitHub Releases
 
-1. Download `Lecture-Notes-1.0.1-macos-arm64.dmg` from the latest GitHub Release (a `.zip` archive is also attached).
+1. Download `Stillnote-<version>-macos-arm64.dmg` from the latest GitHub Release (a `.zip` archive is also attached).
 2. Verify the published SHA-256 checksum:
 
 ```bash
-shasum -a 256 Lecture-Notes-1.0.1-macos-arm64.dmg
+shasum -a 256 Stillnote-<version>-macos-arm64.dmg
 ```
 
-3. Open the `.dmg` and drag `Lecture Notes.app` into **Applications**.
-4. The first public build is ad-hoc signed and not notarized, so macOS Gatekeeper will block the first launch. On macOS 15 Sequoia and macOS 26 Tahoe, Control-click → Open is no longer available. Use one of these methods:
-   1. Open the app once, dismiss the warning, then go to **System Settings → Privacy & Security** and click **Open Anyway**.
-   2. After verifying the checksum, remove the quarantine flag:
+3. Open the `.dmg` and drag `Stillnote.app` into **Applications**.
+4. Public builds are ad-hoc signed and not notarized, so macOS Gatekeeper will block the first launch. On macOS 15 Sequoia and macOS 26 Tahoe, Control-click → Open is no longer available. Use one of these methods:
+   1. Open `Stillnote.app` once, click **Done** (not **Move to Trash**), then go to **System Settings → Privacy & Security** and click **Open Anyway**.
+   2. Or, after verifying `SHA256SUMS`, remove the quarantine flag:
 
 ```bash
-xattr -dr com.apple.quarantine "/Applications/Lecture Notes.app"
+xattr -dr com.apple.quarantine "/Applications/Stillnote.app"
 ```
 
 Do not disable Gatekeeper globally.
@@ -60,7 +60,7 @@ tools/llama-b13418/llama-server
    - Mandarin: Apple SpeechTranscriber `zh_TW` is built into macOS 26 and does not need a downloaded GGUF
 4. Other catalog models can be downloaded later from **Settings → Engines**.
 
-For a source checkout, keep `tools/` and `models/` next to `build.sh`. If you run `Lecture Notes.app` from `/Applications`, put those folders in `~/Library/Application Support/Lecture Notes/`.
+For a source checkout, keep `tools/` and `models/` next to `build.sh`. If you run `Stillnote.app` from `/Applications`, put those folders in `~/Library/Application Support/Lecture Notes/`.
 
 ## Build from source
 
@@ -68,16 +68,16 @@ For a source checkout, keep `tools/` and `models/` next to `build.sh`. If you ru
 git clone https://github.com/hotonyhi-ui/lecture-notes.git
 cd lecture-notes
 ./build.sh
-open "Lecture Notes.app"
+open "Stillnote.app"
 ```
 
-`build.sh` compiles the Swift helpers with `swiftc -O`, copies them into `Lecture Notes.app`, and signs the bundle. The current script signs with the local identity `Lecture Notes Local Signing`. A public source build should use ad-hoc signing unless you have your own Developer ID certificate.
+`build.sh` compiles the Swift helpers with `swiftc -O`, copies them into `Stillnote.app`, and signs the bundle. The current script signs with the local identity `Lecture Notes Local Signing`. A public source build should use ad-hoc signing unless you have your own Developer ID certificate.
 
-Grant **Screen & System Audio Recording** to `Lecture Notes.app` in **System Settings → Privacy & Security**.
+Grant **Screen & System Audio Recording** to `Stillnote.app` in **System Settings → Privacy & Security**.
 
 ## License
 
-Lecture Notes source is released under the MIT License. See [LICENSE](LICENSE).
+Stillnote source is released under the MIT License. See [LICENSE](LICENSE).
 
 External tools and model weights remain under their own upstream licenses, including:
 

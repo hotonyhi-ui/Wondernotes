@@ -88,7 +88,7 @@ enum SettingsSearchIndex {
     static func catalog() -> [SettingsSearchItem] {
         var items: [SettingsSearchItem] = [
             .init(section: .general, title: "Appearance", subtitle: "Light, dark, or match your Mac.", keywords: ["theme", "dark mode", "light mode"]),
-            .init(section: .general, title: "Launch at Login", subtitle: "Automatically open Lecture Notes when you sign in.", keywords: ["startup", "login"]),
+            .init(section: .general, title: "Launch at Login", subtitle: "Automatically open Stillnote when you sign in.", keywords: ["startup", "login"]),
             .init(section: .general, title: "Show Floating Mini-Pill on launch", subtitle: "Keep the compact recording pill visible when the app opens.", keywords: ["hud", "pill"]),
             .init(section: .general, title: "Silence detected notifications", subtitle: "Alert when playback audio stays silent during recording.", keywords: ["notify"]),
             .init(section: .general, title: "Note saved notifications", subtitle: "Confirm when a generated note is saved.", keywords: ["notify"]),
@@ -1468,7 +1468,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         )
         launchSwitch.isEnabled = launchSupported
         let launchSubtitle = launchSupported
-            ? "Automatically open Lecture Notes when you sign in."
+            ? "Automatically open Stillnote when you sign in."
             : "Available when running as a packaged .app bundle."
 
         let pillSwitch = makeSwitch(
@@ -4268,7 +4268,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
             let alert = NSAlert()
             alert.alertStyle = .warning
             alert.messageText = "Could Not Access Notes Folder"
-            alert.informativeText = "Lecture Notes could not create or access:\n\(path)\n\nYour previous notes folder was kept."
+            alert.informativeText = "Stillnote could not create or access:\n\(path)\n\nYour previous notes folder was kept."
             alert.addButton(withTitle: "OK")
             if let window {
                 alert.beginSheetModal(for: window, completionHandler: nil)
