@@ -103,7 +103,7 @@ private final class WhitePaperPreviewView: NSView {
     private let titleLabel = NSTextField(labelWithString: "")
     private let metaLabel = NSTextField(labelWithString: "")
     private let sectionsStack = NSStackView()
-    private let footerLeft = NSTextField(labelWithString: "Stillnote")
+    private let footerLeft = NSTextField(labelWithString: "Wondernotes")
     private let footerRight = NSTextField(labelWithString: "Page 1 of 1")
 
     override init(frame frameRect: NSRect) {

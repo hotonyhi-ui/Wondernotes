@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>Stillnote</string>
+	<string>Wondernotes</string>
 	<key>CFBundleExecutable</key>
 	<string>lecture-notes-app</string>
 	<key>CFBundleIconFile</key>
@@ -15,7 +15,7 @@
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>Stillnote</string>
+	<string>Wondernotes</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -29,6 +29,6 @@
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSScreenCaptureUsageDescription</key>
-	<string>Stillnote records your Mac's playback audio so it can make lecture notes.</string>
+	<string>Wondernotes records your Mac's playback audio so it can make lecture notes.</string>
 </dict>
 </plist>

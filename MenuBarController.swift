@@ -96,7 +96,7 @@ final class MenuBarController: NSObject {
     private let actions: MenuBarActions
 
     private let statusMenuItem = NSMenuItem(title: "Ready.", action: nil, keyEquivalent: "")
-    private let toggleWindowItem = NSMenuItem(title: "Hide Stillnote", action: #selector(handleToggleWindow), keyEquivalent: "")
+    private let toggleWindowItem = NSMenuItem(title: "Hide Wondernotes", action: #selector(handleToggleWindow), keyEquivalent: "")
     private let togglePillItem = NSMenuItem(title: "Show Floating Mini-Pill", action: #selector(handleToggleFloatingPill), keyEquivalent: "")
     private let toggleScratchpadItem = NSMenuItem(title: "Open Floating Scratchpad (⌃⌥N)", action: #selector(handleToggleFloatingScratchpad), keyEquivalent: "")
     private let startItem = NSMenuItem(title: "Start recording", action: #selector(handleStartRecording), keyEquivalent: "")
@@ -108,7 +108,7 @@ final class MenuBarController: NSObject {
     private let revealFinderItem = NSMenuItem(title: "Reveal last note in Finder", action: #selector(handleRevealLastNoteInFinder), keyEquivalent: "")
     private let stopServersItem = NSMenuItem(title: "Stop ASR servers", action: #selector(handleStopServers), keyEquivalent: "")
     private let settingsItem = NSMenuItem(title: "Settings…", action: #selector(handleOpenSettings), keyEquivalent: ",")
-    private let quitItem = NSMenuItem(title: "Quit Stillnote", action: #selector(handleQuit), keyEquivalent: "q")
+    private let quitItem = NSMenuItem(title: "Quit Wondernotes", action: #selector(handleQuit), keyEquivalent: "q")
 
     init(actions: MenuBarActions) {
         self.actions = actions
@@ -158,7 +158,7 @@ final class MenuBarController: NSObject {
 
         statusItem.menu = menu
         if let button = statusItem.button {
-            button.toolTip = "Stillnote"
+            button.toolTip = "Wondernotes"
             applySymbol(name: "waveform.circle", color: nil, to: button)
         }
     }
@@ -180,7 +180,7 @@ final class MenuBarController: NSObject {
         }
 
         statusMenuItem.title = statusSummary(for: state)
-        toggleWindowItem.title = state.isWindowVisible ? "Hide Stillnote" : "Show Stillnote"
+        toggleWindowItem.title = state.isWindowVisible ? "Hide Wondernotes" : "Show Wondernotes"
         togglePillItem.title = state.isFloatingPillVisible ? "Hide Floating Mini-Pill" : "Show Floating Mini-Pill"
         let spLabel = state.scratchpadShortcutLabel.isEmpty ? "" : " (\(state.scratchpadShortcutLabel))"
         toggleScratchpadItem.title = (state.isFloatingPillVisible && state.isFloatingScratchpadExpanded)
@@ -239,7 +239,7 @@ final class MenuBarController: NSObject {
         } else {
             config = baseConfig
         }
-        let image = NSImage(systemSymbolName: name, accessibilityDescription: "Stillnote")?.withSymbolConfiguration(config)
+        let image = NSImage(systemSymbolName: name, accessibilityDescription: "Wondernotes")?.withSymbolConfiguration(config)
         image?.isTemplate = (color == nil)
         button.image = image
     }

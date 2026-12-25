@@ -1654,7 +1654,7 @@ final class FloatingPillController: NSObject, NSWindowDelegate, NSSplitViewDeleg
         } else if let state = lastState {
             clickArea.toolTip = state.statusText.isEmpty ? state.displayText : state.statusText
         } else {
-            clickArea.toolTip = "Show Stillnote"
+            clickArea.toolTip = "Show Wondernotes"
         }
     }
 
