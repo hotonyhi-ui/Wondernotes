@@ -16,12 +16,10 @@
   }
 
   /* --------------------------------------------------------------------------
-     2. Accessible Tablist Helper (Showcase View Toggle + Summary Templates)
+     2. Accessible Tablist for Real Screenshot Showcase
      -------------------------------------------------------------------------- */
-  function initTablist(tabSelector, panelResolver) {
-    const tabs = Array.from(document.querySelectorAll(tabSelector));
-    if (!tabs.length) return;
-
+  const tabs = Array.from(document.querySelectorAll(".seg-tab"));
+  if (tabs.length) {
     function activateTab(nextTab, moveFocus) {
       tabs.forEach((tab) => {
         const isSelected = tab === nextTab;
@@ -29,7 +27,8 @@
         tab.setAttribute("aria-selected", String(isSelected));
         tab.tabIndex = isSelected ? 0 : -1;
 
-        const panel = panelResolver(tab);
+        const controls = tab.getAttribute("aria-controls");
+        const panel = controls ? document.getElementById(controls) : null;
         if (panel) {
           panel.hidden = !isSelected;
           panel.classList.toggle("is-active", isSelected);
@@ -68,16 +67,6 @@
       });
     });
   }
-
-  initTablist(".seg-tab", (tab) => {
-    const controls = tab.getAttribute("aria-controls");
-    return controls ? document.getElementById(controls) : null;
-  });
-
-  initTablist(".tpl-tab", (tab) => {
-    const controls = tab.getAttribute("aria-controls");
-    return controls ? document.getElementById(controls) : null;
-  });
 
   /* --------------------------------------------------------------------------
      3. 3-Step Sticky Scroll Story (IntersectionObserver + Clickable Pills)
