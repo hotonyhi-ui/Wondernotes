@@ -16,13 +16,14 @@ Never overwrites. For a titled note, if <title>.md already exists, writes
 note, if the recording-named note already exists, writes a new note named with
 the current date and time instead. Never writes into Lectures/.
 """
+import os
 import re
 import sys
 from datetime import datetime
 from pathlib import Path
 
 VAULT = Path.home() / "Documents" / "Lecture Notes"
-USAGE = "Usage: save-lecture-note <summary-markdown> <transcript-text> [title] [--notes <notes-file>] [--vault <dir>]"
+USAGE = "Usage: save-lecture-note [--title <title>] [--notes <notes-file>] [--vault <dir>] [--] <summary-markdown> <transcript-text> [title]"
 STAMP = re.compile(r"lecture-(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})")
 INVALID_FILENAME_CHARS = re.compile(r'[/\\:<>\"|?*\x00-\x1f\x7f-\x9f]')
 WHITESPACE = re.compile(r"\s+")
@@ -55,28 +56,60 @@ def parse_args(argv):
     positional = []
     notes_path = None
     vault_dir = VAULT
+    explicit_title = None
+    end_of_options = False
     i = 0
     while i < len(argv):
         arg = argv[i]
-        if arg == "--notes":
+        if not end_of_options and arg == "--":
+            end_of_options = True
+            i += 1
+        elif not end_of_options and arg == "--notes":
             if i + 1 >= len(argv):
                 die(USAGE, 2)
             notes_path = Path(argv[i + 1])
             i += 2
-        elif arg == "--vault":
+        elif not end_of_options and arg == "--vault":
             if i + 1 >= len(argv):
                 die(USAGE, 2)
             vault_dir = Path(argv[i + 1])
             i += 2
+        elif not end_of_options and arg == "--title":
+            if i + 1 >= len(argv):
+                die(USAGE, 2)
+            explicit_title = argv[i + 1]
+            i += 2
         else:
             positional.append(arg)
             i += 1
-    if len(positional) not in (2, 3):
-        die(USAGE, 2)
-    summary_path = Path(positional[0])
-    transcript_path = Path(positional[1])
-    raw_title = positional[2] if len(positional) == 3 else ""
+    if explicit_title is not None:
+        if len(positional) != 2:
+            die(USAGE, 2)
+        summary_path = Path(positional[0])
+        transcript_path = Path(positional[1])
+        raw_title = explicit_title
+    else:
+        if len(positional) not in (2, 3):
+            die(USAGE, 2)
+        summary_path = Path(positional[0])
+        transcript_path = Path(positional[1])
+        raw_title = positional[2] if len(positional) == 3 else ""
     return summary_path, transcript_path, raw_title, notes_path, vault_dir
+
+
+def write_exclusive_private(dest: Path, vault_dir: Path, body: str) -> None:
+    resolved_vault = vault_dir.resolve()
+    resolved_parent = dest.parent.resolve()
+    if resolved_parent != resolved_vault:
+        die(f"Refusing to write outside notes folder: {dest}", 4)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    fd = os.open(str(dest), flags, 0o600)
+    try:
+        os.write(fd, body.encode("utf-8"))
+    finally:
+        os.close(fd)
 
 
 def build_note_body(summary: str, transcript: str, notes: str = "") -> str:
@@ -130,8 +163,7 @@ def main():
             name = f"{title}.md" if n == 1 else f"{title} {n}.md"
             dest = vault_dir / name
             try:
-                with dest.open("x", encoding="utf-8") as f:
-                    f.write(body)
+                write_exclusive_private(dest, vault_dir, body)
                 break
             except FileExistsError:
                 n += 1
@@ -147,8 +179,7 @@ def main():
         print(f"Recording-named note already exists; using a different timestamp: {dest.name}")
 
     try:
-        with dest.open("x", encoding="utf-8") as f:
-            f.write(body)
+        write_exclusive_private(dest, vault_dir, body)
     except FileExistsError:
         die(f"Would overwrite an existing note: {dest}", 4)
     print(dest)

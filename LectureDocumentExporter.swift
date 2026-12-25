@@ -251,7 +251,7 @@ enum LectureDocumentExporter {
     ]
 
     private static let inlineTimestampRegex = try? NSRegularExpression(
-        pattern: #"[ \t]*\[\d{1,2}:\d{2}(?::\d{2})?\][ \t]*"#,
+        pattern: #"[ \t]*+\[\d{1,2}:\d{2}(?::\d{2})?\][ \t]*"#,
         options: []
     )
 
@@ -277,6 +277,8 @@ enum LectureDocumentExporter {
 
     static func sanitizeFileName(_ raw: String, fallback: String = "Lecture") -> String {
         let invalid = CharacterSet(charactersIn: "/\\:*?\"<>|\n\r\t")
+            .union(.controlCharacters)
+            .union(CharacterSet(charactersIn: "\u{200E}\u{200F}\u{202A}\u{202B}\u{202C}\u{202D}\u{202E}\u{2066}\u{2067}\u{2068}\u{2069}"))
         let cleaned = raw
             .components(separatedBy: invalid)
             .joined(separator: " ")
@@ -342,16 +344,32 @@ enum LectureDocumentExporter {
         if !fm.fileExists(atPath: destinationURL.path) {
             try fm.createDirectory(at: destinationURL, withIntermediateDirectories: true)
         }
-        let existingEntries = (try? fm.contentsOfDirectory(atPath: destinationURL.path)) ?? []
+        let destStandardized = destinationURL.standardizedFileURL
+        let destResolved = destStandardized.resolvingSymlinksInPath().standardizedFileURL
+        let existingEntries = (try? fm.contentsOfDirectory(atPath: destStandardized.path)) ?? []
         var usedNames = Set(existingEntries)
         var written: [URL] = []
         for artifact in artifacts {
+            let ext = (artifact.suggestedFileName as NSString).pathExtension
+            let stem = (artifact.suggestedFileName as NSString).deletingPathExtension
+            let sanitizedStem = sanitizeFileName(stem, fallback: "Lecture")
+            let sanitizedExt = sanitizeFileName(ext, fallback: "")
+            let cleanDesired = sanitizedExt.isEmpty ? sanitizedStem : "\(sanitizedStem).\(sanitizedExt)"
             let safeName = NotesDestination.conflictSafeFileName(
-                desired: artifact.suggestedFileName,
+                desired: cleanDesired,
                 existingNames: usedNames
             )
             usedNames.insert(safeName)
-            let fileURL = destinationURL.appendingPathComponent(safeName)
+            let fileURL = destStandardized.appendingPathComponent(safeName).standardizedFileURL
+            let fileResolved = fileURL.resolvingSymlinksInPath().standardizedFileURL
+            guard fileURL.deletingLastPathComponent().path == destStandardized.path,
+                  fileResolved.deletingLastPathComponent().path == destResolved.path else {
+                throw NSError(
+                    domain: "LectureDocumentExporter",
+                    code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: "Refusing to write export outside destination folder."]
+                )
+            }
             try artifact.data.write(to: fileURL, options: .atomic)
             written.append(fileURL)
         }
@@ -473,13 +491,21 @@ enum LectureDocumentExporter {
         let ns = normalized as NSString
         let doc = ObsidianMarkdownEngine.parse(text: normalized)
 
-        // Group inline tokens by line start for fast lookup
-        let tokensByLine = Dictionary(grouping: doc.inlineTokens) { token -> Int in
-            // Binary search or linear check over parsed lines
-            for line in doc.lines where token.fullRange.location >= line.lineRange.location && token.fullRange.location <= NSMaxRange(line.lineRange) {
-                return line.lineRange.location
+        // Group inline tokens by line start using a single two-pointer pass (O(lines + tokens)).
+        var tokensByLine: [Int: [ObsidianMarkdownEngine.InlineToken]] = [:]
+        let sortedTokens = doc.inlineTokens.sorted { $0.fullRange.location < $1.fullRange.location }
+        var lineCursor = 0
+        for token in sortedTokens {
+            let loc = token.fullRange.location
+            while lineCursor < doc.lines.count && NSMaxRange(doc.lines[lineCursor].lineRange) < loc {
+                lineCursor += 1
             }
-            return -1
+            if lineCursor < doc.lines.count {
+                let line = doc.lines[lineCursor]
+                if loc >= line.lineRange.location && loc <= NSMaxRange(line.lineRange) {
+                    tokensByLine[line.lineRange.location, default: []].append(token)
+                }
+            }
         }
 
         let out = NSMutableAttributedString()
@@ -889,8 +915,15 @@ enum LectureDocumentExporter {
                 var attrs = baseAttrs
                 attrs[.foregroundColor] = PrintPalette.accentBlue
                 attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
-                if let url = URL(string: urlString), ["http", "https", "mailto", "obsidian"].contains(url.scheme?.lowercased() ?? "") {
-                    attrs[.link] = url
+                if let url = URL(string: urlString),
+                   let scheme = url.scheme?.lowercased() {
+                    if scheme == "mailto" {
+                        attrs[.link] = url
+                    } else if (scheme == "http" || scheme == "https"),
+                              let host = url.host,
+                              !host.isEmpty {
+                        attrs[.link] = url
+                    }
                 }
                 result.append(NSAttributedString(string: ns.substring(with: labelRange), attributes: attrs))
 

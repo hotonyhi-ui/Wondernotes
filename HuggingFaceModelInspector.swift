@@ -205,6 +205,9 @@ enum HuggingFaceModelInspector {
         guard let http = response as? HTTPURLResponse else {
             throw HuggingFaceInspectorError.invalidResponse
         }
+        guard data.count <= 10 * 1024 * 1024 else {
+            throw HuggingFaceInspectorError.invalidResponse
+        }
         switch http.statusCode {
         case 200...299:
             return try parseInspectionResponse(data: data, repoID: repoID)
@@ -242,7 +245,7 @@ enum HuggingFaceModelInspector {
             }
 
             let rawSha = (lfs?["sha256"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let sha256 = (rawSha?.count == 64) ? rawSha : nil
+            let sha256 = rawSha.flatMap { ASRModelCatalog.isValidSHA256($0) ? $0 : nil }
             guard let downloadURL = makeDownloadURL(repoID: repoID, rfilename: rfilename) else { continue }
 
             let file = HFRepoFile(
@@ -396,15 +399,16 @@ enum HuggingFaceModelInspector {
     }
 
     private static func isSafeRelativeFilename(_ raw: String) -> Bool {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
-              !trimmed.hasPrefix("/"),
-              !trimmed.contains("\\"),
-              !trimmed.contains("\0") else {
+        guard !raw.isEmpty,
+              raw.trimmingCharacters(in: .whitespacesAndNewlines) == raw,
+              !raw.hasPrefix("/"),
+              !raw.contains("\\"),
+              !raw.contains("\0"),
+              raw.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) }) else {
             return false
         }
-        let segments = trimmed.split(separator: "/")
-        return !segments.contains("..") && !segments.contains(".")
+        let segments = raw.split(separator: "/", omittingEmptySubsequences: false)
+        return !segments.contains("..") && !segments.contains(".") && !segments.contains("")
     }
 
     private static func encodedRepoPath(_ repoID: String) -> String? {

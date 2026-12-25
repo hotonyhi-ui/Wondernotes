@@ -73,10 +73,16 @@ enum TemplateStore {
         ),
     ]
 
+    private static let maxTemplateBytes = 1 * 1024 * 1024
+
     static func ensureBuiltInTemplates(in directory: URL = defaultDirectory) {
         let fm = FileManager.default
         do {
-            try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+            try fm.createDirectory(
+                at: directory,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
         } catch {
             return
         }
@@ -91,7 +97,11 @@ enum TemplateStore {
     }
 
     static func parseTemplateFile(at url: URL) -> NoteTemplate? {
-        guard let raw = try? String(contentsOf: url, encoding: .utf8) else {
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+              values.isSymbolicLink != true,
+              values.isRegularFile == true,
+              (values.fileSize ?? 0) <= maxTemplateBytes,
+              let raw = try? String(contentsOf: url, encoding: .utf8) else {
             return nil
         }
         return parseTemplateContent(raw, fileURL: url)
@@ -140,7 +150,7 @@ enum TemplateStore {
         let fm = FileManager.default
         guard let entries = try? fm.contentsOfDirectory(
             at: directory,
-            includingPropertiesForKeys: [.isDirectoryKey],
+            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey],
             options: [.skipsHiddenFiles]
         ) else {
             return inMemoryBuiltInTemplates(in: directory)
@@ -148,8 +158,12 @@ enum TemplateStore {
 
         let templates = entries.compactMap { url -> NoteTemplate? in
             guard url.pathExtension.lowercased() == "md" else { return nil }
-            let isDirectory = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-            guard !isDirectory else { return nil }
+            guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+                  values.isSymbolicLink != true,
+                  values.isRegularFile == true,
+                  (values.fileSize ?? 0) <= maxTemplateBytes else {
+                return nil
+            }
             return parseTemplateFile(at: url)
         }
 

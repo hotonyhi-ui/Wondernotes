@@ -118,6 +118,52 @@ struct LectureNotesPathsTests {
             "main app bundle resolves Contents/Resources"
         )
 
+        // Bundled helper resolution must prefer Contents/Resources over an untrusted checkout and reject traversal.
+        let decoyCheckout = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ln-decoy-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: decoyCheckout, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: decoyCheckout) }
+        FileManager.default.createFile(
+            atPath: decoyCheckout.appendingPathComponent("asr-catalog.json").path,
+            contents: Data("{}".utf8)
+        )
+        FileManager.default.createFile(
+            atPath: decoyCheckout.appendingPathComponent("build.sh").path,
+            contents: Data("#!/bin/sh\n".utf8)
+        )
+        FileManager.default.createFile(
+            atPath: decoyCheckout.appendingPathComponent("lecture-recorder").path,
+            contents: Data("evil".utf8)
+        )
+        let resolvedBundledHelper = LectureNotesPaths.resolveHelperPath(
+            "lecture-recorder",
+            projectRootURL: decoyCheckout,
+            resourcesURL: fakeResources,
+            isBundledApp: true
+        )
+        expect(
+            resolvedBundledHelper == fakeResources.appendingPathComponent("lecture-recorder").path,
+            "bundled app prefers Contents/Resources helper over decoy checkout"
+        )
+        expect(
+            LectureNotesPaths.resolveHelperPath("../evil", projectRootURL: decoyCheckout, resourcesURL: fakeResources, isBundledApp: true).isEmpty,
+            "helper path rejects parent traversal"
+        )
+        expect(
+            LectureNotesPaths.resolveHelperPath("a/b", projectRootURL: decoyCheckout, resourcesURL: fakeResources, isBundledApp: true).isEmpty,
+            "helper path rejects path separator"
+        )
+        let bundledRootFromDecoyCWD = LectureNotesPaths.resolveProjectRoot(
+            environment: [:],
+            executableURL: fakeApp.appendingPathComponent("Contents/MacOS/lecture-notes-app"),
+            bundleURL: fakeApp,
+            currentDirectoryURL: decoyCheckout
+        )
+        expect(
+            bundledRootFromDecoyCWD.standardizedFileURL.path != decoyCheckout.standardizedFileURL.path,
+            "bundled app ignores decoy checkout in currentDirectoryURL"
+        )
+
         let scannedFiles = [
             "LectureNotesApp.swift",
             "ASRModelCatalog.swift",

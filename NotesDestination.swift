@@ -271,18 +271,19 @@ enum NotesDestination {
     }
 
     private static func sanitizeExportComponent(_ raw: String) -> String {
-        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "\0", with: "")
+        let bidiAndControl = CharacterSet.controlCharacters.union(
+            CharacterSet(charactersIn: "\u{200E}\u{200F}\u{202A}\u{202B}\u{202C}\u{202D}\u{202E}\u{2066}\u{2067}\u{2068}\u{2069}")
+        )
+        let filteredScalars = raw.unicodeScalars.filter { !bidiAndControl.contains($0) }
+        var cleaned = String(String.UnicodeScalarView(filteredScalars))
             .replacingOccurrences(of: "/", with: "-")
             .replacingOccurrences(of: "\\", with: "-")
             .replacingOccurrences(of: ":", with: "-")
         while cleaned.contains("..") {
             cleaned = cleaned.replacingOccurrences(of: "..", with: ".")
         }
-        while cleaned.hasPrefix(".") {
-            cleaned.removeFirst()
-        }
-        return cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimSet = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "."))
+        return cleaned.trimmingCharacters(in: trimSet)
     }
 
     static func lectureNoteMarkdown(summary: String, notes: String, transcript: String) -> String {

@@ -98,6 +98,10 @@ struct CustomASRModelsDocument: Codable, Equatable {
 enum CustomASRModelError: LocalizedError {
     case invalidID
     case invalidModelDir
+    case invalidFilename(String)
+    case invalidPort(Int)
+    case duplicatePort(Int)
+    case invalidSHA256(String)
     case invalidURL(String)
     case duplicateBuiltInID(String)
 
@@ -107,6 +111,14 @@ enum CustomASRModelError: LocalizedError {
             return "Model identifier cannot be empty."
         case .invalidModelDir:
             return "Model directory name must be a single safe folder name."
+        case .invalidFilename(let name):
+            return "Invalid model filename: \(name)"
+        case .invalidPort(let port):
+            return "Local server port \(port) must be between 1024 and 65535."
+        case .duplicatePort(let port):
+            return "Another model already uses local server port \(port)."
+        case .invalidSHA256(let raw):
+            return "Invalid SHA-256 checksum: \(raw)"
         case .invalidURL(let raw):
             return "Invalid Hugging Face download URL: \(raw)"
         case .duplicateBuiltInID(let id):
@@ -248,6 +260,66 @@ final class ASRModelCatalog {
         return candidate
     }
 
+    static func isSafeSinglePathComponent(_ raw: String) -> Bool {
+        guard !raw.isEmpty,
+              raw.trimmingCharacters(in: .whitespacesAndNewlines) == raw,
+              raw != ".",
+              raw != "..",
+              !raw.contains("/"),
+              !raw.contains("\\"),
+              !raw.contains("\0") else {
+            return false
+        }
+        return raw.unicodeScalars.allSatisfy { !CharacterSet.controlCharacters.contains($0) }
+    }
+
+    static func isAllowedModelDownloadURL(_ raw: String) -> Bool {
+        guard let components = URLComponents(string: raw),
+              components.scheme?.lowercased() == "https",
+              components.user == nil,
+              components.password == nil,
+              let host = components.host?.lowercased(),
+              !host.isEmpty else {
+            return false
+        }
+        return host == "huggingface.co" || host.hasSuffix(".huggingface.co") || host == "hf.co"
+    }
+
+    static func isValidSHA256(_ raw: String) -> Bool {
+        let utf8 = raw.utf8
+        guard utf8.count == 64 else { return false }
+        return utf8.allSatisfy { byte in
+            (byte >= 0x30 && byte <= 0x39)
+                || (byte >= 0x41 && byte <= 0x46)
+                || (byte >= 0x61 && byte <= 0x66)
+        }
+    }
+
+    static func isValidCustomModelSpec(_ spec: ASRModelSpec) -> Bool {
+        let trimmedID = spec.id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedID.isEmpty else { return false }
+        if let dir = spec.modelDir, !isSafeSinglePathComponent(dir) {
+            return false
+        }
+        if let port = spec.port, !(1024...65535).contains(port) {
+            return false
+        }
+        for file in spec.files {
+            guard isSafeSinglePathComponent(file.filename) else {
+                return false
+            }
+            if spec.downloadable || file.url != nil {
+                guard let raw = file.url, isAllowedModelDownloadURL(raw) else {
+                    return false
+                }
+            }
+            if let sha = file.sha256?.trimmingCharacters(in: .whitespacesAndNewlines), !sha.isEmpty {
+                guard isValidSHA256(sha) else { return false }
+            }
+        }
+        return true
+    }
+
     func addCustomModel(_ spec: ASRModelSpec) throws {
         let trimmedID = spec.id.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedID.isEmpty else {
@@ -256,18 +328,30 @@ final class ASRModelCatalog {
         guard !builtInModelIDs.contains(trimmedID) else {
             throw CustomASRModelError.duplicateBuiltInID(trimmedID)
         }
-        if let dir = spec.modelDir {
-            if dir.isEmpty || dir.contains("/") || dir.contains("\\") || dir.contains("..") {
-                throw CustomASRModelError.invalidModelDir
+        if let dir = spec.modelDir, !Self.isSafeSinglePathComponent(dir) {
+            throw CustomASRModelError.invalidModelDir
+        }
+        if let port = spec.port {
+            guard (1024...65535).contains(port) else {
+                throw CustomASRModelError.invalidPort(port)
+            }
+            stateLock.lock()
+            let portConflict = _models.contains { $0.id != trimmedID && $0.port == port }
+            stateLock.unlock()
+            if portConflict {
+                throw CustomASRModelError.duplicatePort(port)
             }
         }
         for file in spec.files {
-            guard let raw = file.url,
-                  let url = URL(string: raw),
-                  url.scheme?.lowercased() == "https",
-                  let host = url.host?.lowercased(),
-                  host == "huggingface.co" || host.hasSuffix(".huggingface.co") || host == "hf.co" else {
+            guard Self.isSafeSinglePathComponent(file.filename) else {
+                throw CustomASRModelError.invalidFilename(file.filename)
+            }
+            guard let raw = file.url, Self.isAllowedModelDownloadURL(raw) else {
                 throw CustomASRModelError.invalidURL(file.url ?? "")
+            }
+            if let sha = file.sha256?.trimmingCharacters(in: .whitespacesAndNewlines), !sha.isEmpty,
+               !Self.isValidSHA256(sha) {
+                throw CustomASRModelError.invalidSHA256(sha)
             }
         }
 
@@ -316,8 +400,16 @@ final class ASRModelCatalog {
         let doc = CustomASRModelsDocument(version: 1, models: custom)
         let data = try encoder.encode(doc)
         let parent = customModelsFileURL.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: parent,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
         try data.write(to: customModelsFileURL, options: [.atomic])
+        try? FileManager.default.setAttributes(
+            [.posixPermissions: 0o600],
+            ofItemAtPath: customModelsFileURL.path
+        )
     }
 
     private static func loadCustomModels(from url: URL) -> [ASRModelSpec] {
@@ -325,7 +417,7 @@ final class ASRModelCatalog {
               let doc = try? JSONDecoder().decode(CustomASRModelsDocument.self, from: data) else {
             return []
         }
-        return doc.models
+        return doc.models.filter { isValidCustomModelSpec($0) }
     }
 
     private static func mergeModels(
@@ -350,11 +442,29 @@ final class ASRModelCatalog {
     }
 
     func modelDirectoryURL(for model: ASRModelSpec) -> URL? {
-        guard let dirName = model.modelDir?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !dirName.isEmpty else {
+        guard let dirName = model.modelDir,
+              Self.isSafeSinglePathComponent(dirName) else {
             return nil
         }
-        return modelsRootURL.appendingPathComponent(dirName, isDirectory: true)
+        let rootStandardized = modelsRootURL.standardizedFileURL
+        let candidate = rootStandardized.appendingPathComponent(dirName, isDirectory: true).standardizedFileURL
+        guard candidate.deletingLastPathComponent().path == rootStandardized.path else {
+            return nil
+        }
+        let fm = FileManager.default
+        if fm.fileExists(atPath: candidate.path) {
+            if let values = try? candidate.resourceValues(forKeys: [.isSymbolicLinkKey]),
+               values.isSymbolicLink == true {
+                return nil
+            }
+            let rootResolved = rootStandardized.resolvingSymlinksInPath().standardizedFileURL.path
+            let candidateResolved = candidate.resolvingSymlinksInPath().standardizedFileURL.path
+            let prefix = rootResolved.hasSuffix("/") ? rootResolved : rootResolved + "/"
+            guard candidateResolved.hasPrefix(prefix) else {
+                return nil
+            }
+        }
+        return candidate
     }
 
     func isModelInstalled(
@@ -380,15 +490,16 @@ final class ASRModelCatalog {
             return false
         }
 
-        let fm = FileManager.default
         for file in model.files {
+            guard Self.isSafeSinglePathComponent(file.filename) else {
+                return false
+            }
             let fileURL = directory.appendingPathComponent(file.filename)
-            var isDir: ObjCBool = false
-            guard fm.fileExists(atPath: fileURL.path, isDirectory: &isDir),
-                  !isDir.boolValue,
-                  let attributes = try? fm.attributesOfItem(atPath: fileURL.path),
-                  let fileSize = attributes[.size] as? NSNumber,
-                  fileSize.int64Value > 0 else {
+            guard let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+                  values.isSymbolicLink != true,
+                  values.isRegularFile == true,
+                  let fileSize = values.fileSize,
+                  fileSize > 0 else {
                 return false
             }
         }
@@ -400,13 +511,15 @@ final class ASRModelCatalog {
               !model.files.isEmpty else {
             return 0
         }
-        let fm = FileManager.default
         var total: Int64 = 0
         for file in model.files {
+            guard Self.isSafeSinglePathComponent(file.filename) else { continue }
             let fileURL = directory.appendingPathComponent(file.filename)
-            if let attributes = try? fm.attributesOfItem(atPath: fileURL.path),
-               let fileSize = attributes[.size] as? NSNumber {
-                total += max(0, fileSize.int64Value)
+            if let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+               values.isSymbolicLink != true,
+               values.isRegularFile == true,
+               let fileSize = values.fileSize {
+                total += max(0, Int64(fileSize))
             }
         }
         return total

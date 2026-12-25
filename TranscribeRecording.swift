@@ -62,10 +62,12 @@ struct TranscribeRecording {
                 let appleLocale = resolvedLanguage?.appleLocale ?? requestedLocale
                 let result = try await transcribe(fileURL: inputURL, localeIdentifier: appleLocale)
                 try result.text.write(to: outputURL, atomically: true, encoding: .utf8)
+                try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: outputURL.path)
                 let sidecarURL = URL(fileURLWithPath: outputURL.path + ".segments.json")
                 if !result.segments.isEmpty {
                     if let data = try? JSONEncoder().encode(result.segments) {
                         try? data.write(to: sidecarURL, options: .atomic)
+                        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: sidecarURL.path)
                     }
                 } else {
                     try? FileManager.default.removeItem(at: sidecarURL)
@@ -108,7 +110,7 @@ struct TranscribeRecording {
                 i += 2
             } else if arg.hasPrefix("--model=") {
                 let value = String(arg.dropFirst("--model=".count)).trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !value.isEmpty else { return nil }
+                guard !value.isEmpty, !value.hasPrefix("-") else { return nil }
                 modelId = value
                 i += 1
             } else if arg.hasPrefix("-") {
@@ -155,9 +157,27 @@ struct TranscribeRecording {
         return "apple-speech"
     }
 
-    /// Calls the local asr-transcribe helper with inherited environment (including cloud BYOK env vars).
+    private static func isCloudModel(id: String) -> Bool {
+        let urls = [
+            URL(fileURLWithPath: catalogPath),
+            LectureNotesPaths.customModelsFileURL,
+        ]
+        for url in urls {
+            guard let data = try? Data(contentsOf: url),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let models = json["models"] as? [[String: Any]] else {
+                continue
+            }
+            if let match = models.first(where: { ($0["id"] as? String) == id }) {
+                return (match["kind"] as? String) == "cloud"
+            }
+        }
+        return false
+    }
+
+    /// Calls the local asr-transcribe helper, forwarding cloud BYOK env vars only for cloud models.
     static func runASRDispatcher(inputURL: URL, outputURL: URL, modelId: String, localeId: String) throws -> String {
-        guard FileManager.default.isExecutableFile(atPath: dispatcherPath) else {
+        guard !dispatcherPath.isEmpty, FileManager.default.isExecutableFile(atPath: dispatcherPath) else {
             throw NSError(
                 domain: "TranscribeRecording",
                 code: 10,
@@ -167,7 +187,13 @@ struct TranscribeRecording {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: dispatcherPath)
         process.arguments = [inputURL.path, outputURL.path, "--model", modelId, "--locale", localeId]
-        process.environment = ProcessInfo.processInfo.environment
+        var env = ProcessInfo.processInfo.environment
+        if !isCloudModel(id: modelId) {
+            env.removeValue(forKey: "LECTURE_NOTES_ASR_API_KEY")
+            env.removeValue(forKey: "LECTURE_NOTES_CUSTOM_BASE_URL")
+            env.removeValue(forKey: "LECTURE_NOTES_CUSTOM_MODEL")
+        }
+        process.environment = env
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = FileHandle.standardError

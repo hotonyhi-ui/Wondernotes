@@ -467,8 +467,8 @@ class TestASRTranscribeCloud(unittest.TestCase):
             hdrs = {k.lower(): v for k, v in req.header_items()}
             requests_seen.append((method, req.full_url, hdrs))
             if req.full_url.endswith("/upload/v1beta/files"):
-                return FakeHTTPResponse("", status=200, headers={"X-Goog-Upload-URL": "https://upload.example/session-1"})
-            if req.full_url == "https://upload.example/session-1":
+                return FakeHTTPResponse("", status=200, headers={"X-Goog-Upload-URL": "https://generativelanguage.googleapis.com/upload/v1beta/files?upload_id=session-1"})
+            if req.full_url == "https://generativelanguage.googleapis.com/upload/v1beta/files?upload_id=session-1":
                 return FakeHTTPResponse({"file": {"name": "files/abc123", "uri": "https://generativelanguage.googleapis.com/v1beta/files/abc123", "state": "ACTIVE"}})
             if req.full_url.endswith(":generateContent"):
                 return FakeHTTPResponse({"candidates": [{"content": {"parts": [{"text": "gemini large"}]}}]})
@@ -483,7 +483,7 @@ class TestASRTranscribeCloud(unittest.TestCase):
         self.assertEqual(out, "gemini large")
         methods_urls = [(m, u) for m, u, _ in requests_seen]
         self.assertEqual(methods_urls[0], ("POST", "https://generativelanguage.googleapis.com/upload/v1beta/files"))
-        self.assertEqual(methods_urls[1], ("POST", "https://upload.example/session-1"))
+        self.assertEqual(methods_urls[1], ("POST", "https://generativelanguage.googleapis.com/upload/v1beta/files?upload_id=session-1"))
         self.assertEqual(methods_urls[2], ("POST", "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent"))
         self.assertEqual(methods_urls[3], ("DELETE", "https://generativelanguage.googleapis.com/v1beta/files/abc123"))
         for _, url, hdrs in requests_seen:
@@ -501,8 +501,8 @@ class TestASRTranscribeCloud(unittest.TestCase):
             nonlocal deleted
             method = req.get_method()
             if req.full_url.endswith("/upload/v1beta/files"):
-                return FakeHTTPResponse("", headers={"X-Goog-Upload-URL": "https://upload.example/session-err"})
-            if req.full_url == "https://upload.example/session-err":
+                return FakeHTTPResponse("", headers={"X-Goog-Upload-URL": "https://generativelanguage.googleapis.com/upload/v1beta/files?upload_id=session-err"})
+            if req.full_url == "https://generativelanguage.googleapis.com/upload/v1beta/files?upload_id=session-err":
                 return FakeHTTPResponse({"file": {"name": "files/err99", "uri": "https://generativelanguage.googleapis.com/v1beta/files/err99", "state": "ACTIVE"}})
             if req.full_url.endswith(":generateContent"):
                 err_body = io.BytesIO(f"bad key {secret}".encode("utf-8"))
@@ -631,6 +631,114 @@ class TestManageASRServers(unittest.TestCase):
         p1 = subprocess.run([str(MANAGE_SERVERS_PATH), "status", "--json"], capture_output=True, text=True, check=True)
         p2 = subprocess.run([str(MANAGE_LLAMA_PATH), "status", "--json"], capture_output=True, text=True, check=True)
         self.assertEqual(json.loads(p1.stdout), json.loads(p2.stdout))
+
+    def test_security_hardening_guards(self) -> None:
+        # 1. Path traversal & port validation in _resolve_model_files and build_servers
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            models_dir = tmp_path / "models"
+            models_dir.mkdir()
+            with mock.patch.object(asr_mod, "MODELS_DIR", models_dir):
+                for bad_dir in ("../escape", "/abs/path", ".", "..", "a/b"):
+                    with self.assertRaises(asr_mod.ASRError):
+                        asr_mod._resolve_model_files({"id": "m1", "modelDir": bad_dir, "files": [{"role": "model", "filename": "x.gguf"}]})
+                for bad_file in ("../escape.gguf", "/abs.gguf", "sub/x.gguf", "."):
+                    with self.assertRaises(asr_mod.ASRError):
+                        asr_mod._resolve_model_files({"id": "m1", "modelDir": "safe", "files": [{"role": "model", "filename": bad_file}]})
+
+            bad_catalog = tmp_path / "asr-catalog.json"
+            bad_catalog.write_text(json.dumps({
+                "version": 1,
+                "languages": [],
+                "models": [
+                    {"id": "bad1", "serverKey": "bad1", "port": 8199, "modelDir": "../escape", "files": []},
+                    {"id": "bad2", "serverKey": "bad2", "port": 80, "modelDir": "ok", "files": []},
+                    {"id": "ok1", "serverKey": "ok1", "port": 8198, "modelDir": "ok-dir", "files": []},
+                ],
+            }), encoding="utf-8")
+            servers = mgr_mod.build_servers(catalog_path=bad_catalog, models_dir=models_dir)
+            self.assertNotIn("bad1", servers)
+            self.assertNotIn("bad2", servers)
+            self.assertIn("ok1", servers)
+
+        # 2. Custom OpenAI endpoint validation
+        self.assertEqual(
+            asr_mod._normalize_openai_endpoint("https://api.example.com/v1"),
+            "https://api.example.com/v1/audio/transcriptions",
+        )
+        self.assertEqual(
+            asr_mod._normalize_openai_endpoint("http://127.0.0.1:8080/v1"),
+            "http://127.0.0.1:8080/v1/audio/transcriptions",
+        )
+        for bad_url in (
+            "http://api.example.com/v1",
+            "file:///etc/passwd",
+            "https://user:pass@api.example.com/v1",
+            "https://api.example.com/v1?api_key=abc",
+            "http://169.254.169.254/latest/meta-data",
+        ):
+            with self.assertRaises(asr_mod.ASRError, msg=f"Should reject {bad_url}"):
+                asr_mod._normalize_openai_endpoint(bad_url)
+
+        # 3. Gemini rejects untrusted upload host and invalid file_name
+        with mock.patch.dict(os.environ, {"LECTURE_NOTES_ASR_API_KEY": "k"}, clear=False):
+            with tempfile.TemporaryDirectory() as tmp:
+                wav = Path(tmp) / "a.wav"
+                wav.write_bytes(b"0")
+                def fake_bad_upload(req: Any, timeout: float = 0) -> FakeHTTPResponse:
+                    return FakeHTTPResponse("", headers={"X-Goog-Upload-URL": "https://upload.example/evil"})
+                with mock.patch.object(asr_mod.urllib.request, "urlopen", side_effect=fake_bad_upload):
+                    with self.assertRaises(asr_mod.ASRError):
+                        asr_mod._gemini_upload_file("k", wav, "audio/wav")
+
+                def fake_bad_name(req: Any, timeout: float = 0) -> FakeHTTPResponse:
+                    if req.full_url.endswith("/upload/v1beta/files"):
+                        return FakeHTTPResponse("", headers={"X-Goog-Upload-URL": "https://generativelanguage.googleapis.com/upload/v1beta/files?upload_id=1"})
+                    return FakeHTTPResponse({"file": {"name": "../other/secret", "uri": "https://generativelanguage.googleapis.com/v1beta/files/x", "state": "ACTIVE"}})
+                with mock.patch.object(asr_mod.urllib.request, "urlopen", side_effect=fake_bad_name):
+                    with self.assertRaises(asr_mod.ASRError):
+                        asr_mod._gemini_upload_file("k", wav, "audio/wav")
+
+        # 4. Redirect handler blocks authenticated redirects
+        handler = asr_mod._NoAuthRedirectHandler()
+        auth_req = asr_mod.urllib.request.Request("https://api.openai.com/v1/x", headers={"Authorization": "Bearer secret"})
+        with self.assertRaises(urllib.error.HTTPError):
+            handler.redirect_request(auth_req, None, 302, "Found", {}, "https://evil.example/steal")
+
+        # 5. Multipart CRLF sanitization
+        body, _ = asr_mod._encode_multipart([("k", "v")], "file", 'bad\r\nX-Injected: 1".wav', b"data", "audio/wav")
+        self.assertNotIn(b"\r\nX-Injected:", body)
+
+        # 6. Child env strips sensitive keys
+        with mock.patch.dict(os.environ, {"LECTURE_NOTES_ASR_API_KEY": "secret", "LECTURE_NOTES_CUSTOM_BASE_URL": "https://x"}, clear=False):
+            child = asr_mod._child_env()
+            self.assertNotIn("LECTURE_NOTES_ASR_API_KEY", child)
+            self.assertNotIn("LECTURE_NOTES_CUSTOM_BASE_URL", child)
+
+        # 7. Strict server argv matching
+        self.assertFalse(mgr_mod._is_managed_server_args("/usr/bin/tail -f /tmp/llama-server.log"))
+        self.assertTrue(mgr_mod._is_managed_server_args("/opt/app/llama-server --host 127.0.0.1 --port 8181", expected_port=8181))
+        self.assertFalse(mgr_mod._is_managed_server_args("/opt/app/llama-server --host 127.0.0.1 --port 18181", expected_port=8181))
+
+        # 8. save-lecture-note handles --title --vault safely
+        save_script = ROOT / "save-lecture-note"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            vault = tmp_path / "vault"
+            summary = tmp_path / "s.md"
+            transcript = tmp_path / "t.txt"
+            summary.write_text("# Summary\nOK\n", encoding="utf-8")
+            transcript.write_text("hello", encoding="utf-8")
+            proc = subprocess.run(
+                [sys.executable if "sys" in globals() else "python3", str(save_script), "--vault", str(vault), "--title", "--vault", "--", str(summary), str(transcript)],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            saved_path = Path(proc.stdout.strip()).resolve()
+            self.assertEqual(saved_path.parent, vault.resolve())
+            mode = saved_path.stat().st_mode & 0o777
+            self.assertEqual(mode, 0o600)
 
 
 if __name__ == "__main__":

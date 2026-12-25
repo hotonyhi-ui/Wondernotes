@@ -13,16 +13,44 @@ The text is written exactly as Granite returns it (no capitalization changes).
 from __future__ import annotations
 
 import base64
+import fcntl
 import json
+import os
+import secrets
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.error
-import os
 import urllib.request
 import wave
 from pathlib import Path
+
+_LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _write_private_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    fd = os.open(str(path), flags, 0o600)
+    try:
+        os.write(fd, text.encode("utf-8"))
+    finally:
+        os.close(fd)
+
+
+def _read_server_key(model_dir: Path) -> str | None:
+    key_path = model_dir / ".llama-server.key"
+    try:
+        if key_path.is_symlink() or not key_path.is_file():
+            return None
+        val = key_path.read_text(encoding="utf-8").strip()
+        return val or None
+    except OSError:
+        return None
 
 def resolve_project_root() -> Path:
     override = os.environ.get("LECTURE_NOTES_ROOT", "").strip()
@@ -62,7 +90,8 @@ def die(msg: str, code: int = 1) -> None:
 
 def server_ready(timeout: float = 2.0) -> bool:
     try:
-        with urllib.request.urlopen(f"{BASE}/health", timeout=timeout) as r:
+        req = urllib.request.Request(f"{BASE}/health", method="GET")
+        with _LOOPBACK_OPENER.open(req, timeout=timeout) as r:
             return r.status == 200
     except Exception:
         return False
@@ -70,53 +99,80 @@ def server_ready(timeout: float = 2.0) -> bool:
 
 def touch_last_used() -> None:
     try:
-        MODEL_DIR.mkdir(parents=True, exist_ok=True)
-        (MODEL_DIR / ".last-used").write_text(f"{time.time():.3f}\n", encoding="utf-8")
+        MODEL_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+        _write_private_text(MODEL_DIR / ".last-used", f"{time.time():.3f}\n")
     except OSError:
         pass
 
 
 def ensure_server() -> None:
-    if server_ready():
-        touch_last_used()
-        print("Granite llama-server already running", file=sys.stderr)
-        return
-    for path, label in ((LLAMA_BIN, "llama-server"), (MODEL, "model"), (MMPROJ, "mmproj")):
-        if not path.exists():
-            die(f"Missing {label}: {path}")
-    log_path = MODEL_DIR / "llama-server.log"
-    log_f = open(log_path, "ab", buffering=0)
-    cmd = [
-        str(LLAMA_BIN),
-        "-m", str(MODEL),
-        "--mmproj", str(MMPROJ),
-        "--host", HOST,
-        "--port", str(PORT),
-        "-c", "4096",
-        "-np", "1",
-        "--jinja",
-    ]
-    print("Starting Granite llama-server…", file=sys.stderr)
-    proc = subprocess.Popen(
-        cmd,
-        stdout=log_f,
-        stderr=subprocess.STDOUT,
-        cwd=str(ROOT),
-        start_new_session=True,
-    )
-    (MODEL_DIR / "llama-server.pid").write_text(f"{proc.pid}\n", encoding="utf-8")
-    deadline = time.time() + 180
-    while time.time() < deadline:
-        if server_ready(timeout=1.5):
+    MODEL_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    lock_path = MODEL_DIR.parent / ".asr-server.lock"
+    lock_flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+    if hasattr(os, "O_NOFOLLOW"):
+        lock_flags |= os.O_NOFOLLOW
+    lock_f = os.fdopen(os.open(str(lock_path), lock_flags, 0o600), "a", encoding="utf-8")
+    fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
+    try:
+        if server_ready():
             touch_last_used()
-            print("Granite llama-server ready", file=sys.stderr)
+            print("Granite llama-server already running", file=sys.stderr)
             return
-        time.sleep(0.5)
-    die(f"Granite llama-server did not become ready within 180s; see {log_path}")
+        for path, label in ((LLAMA_BIN, "llama-server"), (MODEL, "model"), (MMPROJ, "mmproj")):
+            if not path.exists():
+                die(f"Missing {label}: {path}")
+        key_path = MODEL_DIR / ".llama-server.key"
+        _write_private_text(key_path, secrets.token_urlsafe(32) + "\n")
+        log_path = MODEL_DIR / "llama-server.log"
+        log_flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+        if hasattr(os, "O_NOFOLLOW"):
+            log_flags |= os.O_NOFOLLOW
+        log_f = os.fdopen(os.open(str(log_path), log_flags, 0o600), "ab", buffering=0)
+        cmd = [
+            str(LLAMA_BIN),
+            "-m", str(MODEL),
+            "--mmproj", str(MMPROJ),
+            "--host", HOST,
+            "--port", str(PORT),
+            "--api-key-file", str(key_path),
+            "--cors-origins", "localhost",
+            "--no-cors-credentials",
+            "-c", "4096",
+            "-np", "1",
+            "--jinja",
+        ]
+        print("Starting Granite llama-server…", file=sys.stderr)
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdout=log_f,
+                stderr=subprocess.STDOUT,
+                cwd=str(ROOT),
+                start_new_session=True,
+            )
+        finally:
+            log_f.close()
+        _write_private_text(MODEL_DIR / "llama-server.pid", f"{proc.pid}\n")
+        deadline = time.time() + 180
+        while time.time() < deadline:
+            if proc.poll() is not None:
+                die(f"Granite llama-server exited early (code {proc.returncode}); see {log_path}")
+            if server_ready(timeout=1.5):
+                touch_last_used()
+                print("Granite llama-server ready", file=sys.stderr)
+                return
+            time.sleep(0.5)
+        die(f"Granite llama-server did not become ready within 180s; see {log_path}")
+    finally:
+        try:
+            fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
+        finally:
+            lock_f.close()
 
 
 def to_wav16k_file(path: Path, dest: Path) -> Path:
-    cmd = ["afconvert", str(path), str(dest), "-f", "WAVE", "-d", "LEI16@16000", "-c", "1"]
+    afconvert = "/usr/bin/afconvert" if os.access("/usr/bin/afconvert", os.X_OK) else (shutil.which("afconvert") or "afconvert")
+    cmd = [afconvert, str(path.resolve()), str(dest.resolve()), "-f", "WAVE", "-d", "LEI16@16000", "-c", "1"]
     proc = subprocess.run(cmd, capture_output=True)
     if proc.returncode != 0:
         die(f"afconvert failed: {proc.stderr.decode(errors='replace')}")
@@ -149,14 +205,18 @@ def transcribe_wav_bytes(wav: bytes) -> str:
         "temperature": TEMPERATURE,
         "max_tokens": MAX_TOKENS,
     }
+    headers = {"Content-Type": "application/json"}
+    server_key = _read_server_key(MODEL_DIR)
+    if server_key:
+        headers["Authorization"] = f"Bearer {server_key}"
     req = urllib.request.Request(
         f"{BASE}/v1/chat/completions",
         data=json.dumps(body).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers=headers,
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=600) as r:
+        with _LOOPBACK_OPENER.open(req, timeout=600) as r:
             payload = json.load(r)
     except urllib.error.HTTPError as e:
         die(f"Granite llama-server HTTP {e.code}: {e.read().decode(errors='replace')}")
@@ -171,10 +231,10 @@ def transcribe_wav_bytes(wav: bytes) -> str:
 def main() -> int:
     if len(sys.argv) < 2:
         die("Usage: transcribe-granite-english <audio-file> [output-text-file]", 2)
-    audio = Path(sys.argv[1]).expanduser()
+    audio = Path(sys.argv[1]).expanduser().resolve()
     if not audio.exists():
         die(f"Audio not found: {audio}")
-    out = Path(sys.argv[2]).expanduser() if len(sys.argv) >= 3 else audio.with_name(audio.stem + ".granite-english.txt")
+    out = Path(sys.argv[2]).expanduser().resolve() if len(sys.argv) >= 3 else audio.with_name(audio.stem + ".granite-english.txt")
 
     ensure_server()
     with tempfile.TemporaryDirectory(prefix="granite-asr-") as tmp:
@@ -197,7 +257,7 @@ def main() -> int:
         if not text:
             text = "(no speech recognized)"
 
-    out.write_text(text + "\n", encoding="utf-8")
+    _write_private_text(out, text + "\n")
     touch_last_used()
     print(text)
     print(f"Saved transcript: {out}")

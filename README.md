@@ -1,3 +1,5 @@
+<img src="assets/wondernotes-icon.png" alt="Wondernotes app icon" width="96" height="96" />
+
 # Wondernotes
 
 Website: [https://wondernotes-app.vercel.app](https://wondernotes-app.vercel.app)
@@ -14,38 +16,38 @@ Wondernotes (formerly Lecture Notes) is a native macOS Swift/AppKit app (`com.to
 - Summarizes on-device with Apple Foundation Models.
 - Saves Markdown notes to `~/Documents/Lecture Notes` by default, or to a folder you choose, including an Obsidian vault.
 
+## Install Wondernotes
+
+1. **Download & install:** Grab `Wondernotes-<version>-macos-arm64.dmg` from the [Latest Release](https://github.com/hotonyhi-ui/Wondernotes/releases/latest), double-click it, and drag **Wondernotes** into **Applications**.
+2. **Open it the first time:** Double-click **Wondernotes** in **Applications**. When macOS says it couldn't verify the app, click **Done** (do **not** click **Move to Trash**). Then open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway**.
+3. **Allow Mac audio recording:** Follow the Welcome window to open **Screen & System Audio Recording**, switch **Wondernotes** **ON**, and click **Quit & Reopen**. *(Wondernotes only captures playback audio — never your screen or microphone.)*
+4. **Pick your notes folder:** When Wondernotes reopens, choose **Documents/Lecture Notes**, a cloud folder (like iCloud Drive or Google Drive), or any folder you prefer.
+
+**Need step-by-step help or troubleshooting?** Read the full [Install & Permission Guide](INSTALL.md).
+
 ## System requirements
 
-- Apple Silicon Mac (`arm64`)
+- Apple Silicon Mac (M1, M2, M3, M4, or newer)
 - macOS 26.0 or later
-- Apple Intelligence capable Mac, with Apple Intelligence turned on, for on-device Foundation Models summaries
-- Screen & System Audio Recording permission for Wondernotes
-- Xcode 27 or the matching Swift 6.4 toolchain to build from source
-- Python 3 for the bundled helper scripts
+- **Screen & System Audio Recording** permission for Wondernotes
+- Optional: Apple Intelligence turned on (in **System Settings → Apple Intelligence & Siri**) for on-device summaries
 
-This project is built with `build.sh` and `swiftc`. There is no `.xcodeproj` or Xcode scheme.
+*Xcode 27 (Swift 6.4) and Python 3 are only needed if you build Wondernotes from source.*
 
-## Install from GitHub Releases
+## Advanced & Developer Setup
 
-1. Download `Wondernotes-<version>-macos-arm64.dmg` from the latest GitHub Release (a `.zip` archive is also attached).
-2. Verify the published SHA-256 checksum:
+### Verify download or use Terminal (optional)
+
+Public release builds are ad-hoc signed and not notarized. If you prefer verifying checksums or clearing quarantine in Terminal instead of using **Open Anyway**, verify `SHA256SUMS` from the release page and run:
 
 ```bash
 shasum -a 256 Wondernotes-<version>-macos-arm64.dmg
-```
-
-3. Open the `.dmg` and drag `Wondernotes.app` into **Applications**.
-4. Public builds are ad-hoc signed and not notarized, so macOS Gatekeeper will block the first launch. On macOS 15 Sequoia and macOS 26 Tahoe, Control-click → Open is no longer available. Use one of these methods:
-   1. Open `Wondernotes.app` once, click **Done** (not **Move to Trash**), then go to **System Settings → Privacy & Security** and click **Open Anyway**.
-   2. Or, after verifying `SHA256SUMS`, remove the quarantine flag:
-
-```bash
 xattr -dr com.apple.quarantine "/Applications/Wondernotes.app"
 ```
 
 Do not disable Gatekeeper globally.
 
-## External tools and model weights
+### External tools and model weights
 
 `models/` and `tools/` are intentionally excluded from Git. Users download them separately. Those files stay under their upstream licenses.
 
@@ -64,11 +66,13 @@ tools/llama-b13418/llama-server
 
 For a source checkout, keep `tools/` and `models/` next to `build.sh`. If you run `Wondernotes.app` from `/Applications`, put those folders in `~/Library/Application Support/Lecture Notes/`.
 
-## Build from source
+### Build from source
+
+This project is built with `build.sh` and `swiftc`. There is no `.xcodeproj` or Xcode scheme.
 
 ```bash
-git clone https://github.com/hotonyhi-ui/lecture-notes.git
-cd lecture-notes
+git clone https://github.com/hotonyhi-ui/Wondernotes.git
+cd Wondernotes
 ./build.sh
 open "Wondernotes.app"
 ```

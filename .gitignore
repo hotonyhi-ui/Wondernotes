@@ -47,6 +47,7 @@ release/
 *.pkg
 
 # Local caches, logs, and scratch work
+custom-asr-models.json
 __pycache__/
 *.pyc
 *.log

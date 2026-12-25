@@ -6,14 +6,28 @@ on:
       - "v*"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
+  build:
     runs-on: xcode-27
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Validate release tag
+        run: |
+          set -euo pipefail
+          if [[ ! "${GITHUB_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9.]+)?$ ]]; then
+            echo "ERROR: Invalid release tag format: ${GITHUB_REF_NAME}" >&2
+            exit 1
+          fi
 
       - name: Build Release app
         run: |
@@ -22,7 +36,7 @@ jobs:
           APP_BUNDLE="$ROOT/Wondernotes.app"
           mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 
-          swiftc -O -parse-as-library -target arm64-apple-macos26.0 \
+          swiftc -O -DWONDERNOTES_RELEASE -parse-as-library -target arm64-apple-macos26.0 \
             "$ROOT/LectureNotesApp.swift" \
             "$ROOT/AppSettings.swift" \
             "$ROOT/NotesDestination.swift" \
@@ -52,14 +66,15 @@ jobs:
             "$ROOT/LectureAudioPlayerBar.swift" \
             "$ROOT/SpacesSidebarView.swift" \
             "$ROOT/SettingsWindowController.swift" \
+            "$ROOT/SetupGuideSheetController.swift" \
             "$ROOT/LectureNotesPaths.swift" \
             -o "$ROOT/lecture-notes-app"
 
-          swiftc -O -parse-as-library -target arm64-apple-macos13.0 \
+          swiftc -O -DWONDERNOTES_RELEASE -parse-as-library -target arm64-apple-macos13.0 \
             "$ROOT/LectureRecorder.swift" "$ROOT/LectureNotesPaths.swift" -o "$ROOT/lecture-recorder"
-          swiftc -O -parse-as-library -target arm64-apple-macos26.0 \
+          swiftc -O -DWONDERNOTES_RELEASE -parse-as-library -target arm64-apple-macos26.0 \
             "$ROOT/TranscribeRecording.swift" "$ROOT/LectureNotesPaths.swift" -o "$ROOT/transcribe-recording"
-          swiftc -O -parse-as-library -target arm64-apple-macos26.0 \
+          swiftc -O -DWONDERNOTES_RELEASE -parse-as-library -target arm64-apple-macos26.0 \
             "$ROOT/SummarizeTranscript.swift" -o "$ROOT/summarize-transcript"
 
           cp "$ROOT/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
@@ -85,8 +100,15 @@ jobs:
             "$APP_BUNDLE/Contents/Resources/transcribe-recording" \
             "$APP_BUNDLE/Contents/Resources/summarize-transcript"
 
-          # Ad-hoc sign on CI. This is not Developer ID signing or notarization.
-          codesign --force --sign - "$APP_BUNDLE"
+          # Ad-hoc sign inside-out with Hardened Runtime on CI. This is not Developer ID signing or notarization.
+          for helper in \
+            "$APP_BUNDLE/Contents/Resources/lecture-recorder" \
+            "$APP_BUNDLE/Contents/Resources/transcribe-recording" \
+            "$APP_BUNDLE/Contents/Resources/summarize-transcript"; do
+            codesign --force --options runtime --sign - "$helper"
+          done
+          codesign --force --options runtime --sign - "$APP_BUNDLE"
+          codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
 
       - name: Package app
         run: |
@@ -105,17 +127,61 @@ jobs:
           (cd dist && shasum -a 256 "${DMG_NAME}" "${ZIP_NAME}" > SHA256SUMS)
           cat dist/SHA256SUMS
 
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-path: "dist/Wondernotes-*"
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: wondernotes-release
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4.2.1
+        with:
+          name: wondernotes-release
+          path: dist/
+
       - name: Create GitHub Release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          if [[ ! "${GITHUB_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9.]+)?$ ]]; then
+            echo "ERROR: Invalid release tag format: ${GITHUB_REF_NAME}" >&2
+            exit 1
+          fi
           VERSION="${GITHUB_REF_NAME#v}"
           ZIP_NAME="Wondernotes-${VERSION}-macos-arm64.zip"
           DMG_NAME="Wondernotes-${VERSION}-macos-arm64.dmg"
+          NOTES_FILE="$(mktemp)"
+          trap 'rm -f "$NOTES_FILE"' EXIT
+          cat <<'EOF' > "$NOTES_FILE"
+          ## How to Install Wondernotes
+
+          1. **Download & install:** Under **Assets** below, download the `.dmg` file, double-click it, and drag **Wondernotes** into **Applications**.
+          2. **First open:** Double-click **Wondernotes** in **Applications**. When macOS warns it couldn't verify the app, click **Done** (do **not** click **Move to Trash**). Then go to **System Settings → Privacy & Security**, scroll down, and click **Open Anyway**.
+          3. **Allow Mac audio recording:** Follow the Welcome window to open **Screen & System Audio Recording**, turn **Wondernotes** **ON**, and click **Quit & Reopen**. *(Wondernotes records playback audio only — never your screen or microphone.)*
+          4. **Choose your notes folder:** When Wondernotes reopens, pick **Documents/Lecture Notes**, a cloud folder, or any folder you prefer.
+
+          Need step-by-step help or troubleshooting (including updating over an older version)? Read the full **[Install & Permission Guide](https://github.com/hotonyhi-ui/Wondernotes/blob/main/INSTALL.md)**.
+
+          ---
+
+          **For advanced users:** Public macOS `arm64` builds are ad-hoc signed with Hardened Runtime (not notarized). Verify `SHA256SUMS` and build provenance (`gh attestation verify Wondernotes-${VERSION}-macos-arm64.dmg --repo hotonyhi-ui/Wondernotes`) before opening. Terminal alternative after verifying: `xattr -dr com.apple.quarantine "/Applications/Wondernotes.app"`. External `llama-server` binaries and extra model weights are downloaded separately.
+          EOF
           gh release create "${GITHUB_REF_NAME}" \
             "dist/${DMG_NAME}" \
             "dist/${ZIP_NAME}" \
             dist/SHA256SUMS \
             --title "${GITHUB_REF_NAME}" \
-            --notes "Ad-hoc signed macOS arm64 build (not notarized). Verify SHA256SUMS before opening. On first launch, click Done (not Move to Trash), then open System Settings -> Privacy & Security -> Open Anyway, or run: xattr -dr com.apple.quarantine \"/Applications/Wondernotes.app\". External llama-server and model weights are not included."
+            --notes-file "$NOTES_FILE"

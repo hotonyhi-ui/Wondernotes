@@ -141,6 +141,11 @@ final class StopListeners: @unchecked Sendable {
                     // Line commands: "pause" / "resume" toggle pause; any other line
                     // (including the bare newline the app sends to stop) stops recording.
                     commandState.pendingInput.append(contentsOf: buffer[0..<bytesRead])
+                    if commandState.pendingInput.count > 4096 {
+                        commandState.pendingInput.removeAll(keepingCapacity: false)
+                        commandState.lastWasCR = false
+                        return
+                    }
                     if commandState.lastWasCR {
                         commandState.lastWasCR = false
                         if commandState.pendingInput.first == UInt8(ascii: "\n") {
@@ -587,7 +592,11 @@ struct LectureRecorderCLI {
 
         let outputURL: URL
         do {
-            try FileManager.default.createDirectory(at: recordingsDirectory, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(
+                at: recordingsDirectory,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
             outputURL = uniqueOutputURL(in: recordingsDirectory)
         } catch {
             fputs("Error: Could not prepare recordings directory \(recordingsDirectory.path): \(error.localizedDescription)\n", stderr)
@@ -683,6 +692,7 @@ struct LectureRecorderCLI {
                 fputs("No audio was captured; no recording file was saved.\n", stderr)
                 exit(1)
             }
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: summary.url.path)
             let sizeText = formattedFileSize(at: summary.url)
             let durationText = formattedDuration(summary.durationSeconds)
             print("Saved recording: \(summary.url.path) (\(durationText), \(sizeText))")
@@ -701,10 +711,11 @@ struct LectureRecorderCLI {
 
         let baseName = "lecture-\(timestamp)"
         var candidate = directory.appendingPathComponent("\(baseName).m4a")
-        var counter = 1
+        var counter = 0
         while FileManager.default.fileExists(atPath: candidate.path) {
-            candidate = directory.appendingPathComponent("\(baseName)-\(counter).m4a")
             counter += 1
+            let suffix = String(UUID().uuidString.prefix(6)).lowercased()
+            candidate = directory.appendingPathComponent("\(baseName)-\(counter)-\(suffix).m4a")
         }
         return candidate
     }
@@ -722,10 +733,10 @@ struct LectureRecorderCLI {
         let message = """
         Error: Screen & System Audio Recording permission is required to record Mac playback audio.
 
-        To grant permission:
+        To allow Wondernotes to record Mac audio:
           1. Open System Settings > Privacy & Security > Screen & System Audio Recording
-          2. Add and enable your terminal app (for example, Terminal or iTerm)
-          3. Restart your terminal app and run the recorder again
+          2. Turn on the switch next to Wondernotes (or click + to add Wondernotes from Applications)
+          3. Click Quit & Reopen when macOS asks, then try recording again
         """
         fputs(message + "\n", stderr)
         exit(1)

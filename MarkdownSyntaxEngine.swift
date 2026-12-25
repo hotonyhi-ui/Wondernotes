@@ -1432,6 +1432,8 @@ enum ObsidianMarkdownEngine {
         return nil
     }
 
+    private static let maxInlineScanDistance = 512
+
     private static func findClosingDelim(
         _ ns: NSString,
         char: unichar,
@@ -1440,8 +1442,9 @@ enum ObsidianMarkdownEngine {
         limit: Int,
         checkWordBoundary: Bool
     ) -> Int? {
+        let effectiveLimit = min(limit, start + maxInlineScanDistance)
         var idx = start
-        while idx + count <= limit {
+        while idx + count <= effectiveLimit {
             let cur = ns.character(at: idx)
             if cur == 0x5C {
                 idx += 2
@@ -1449,10 +1452,10 @@ enum ObsidianMarkdownEngine {
             }
             if cur == 0x60 {
                 var tickCount = 0
-                while idx + tickCount < limit && ns.character(at: idx + tickCount) == 0x60 {
+                while idx + tickCount < effectiveLimit && ns.character(at: idx + tickCount) == 0x60 {
                     tickCount += 1
                 }
-                if let closeTick = findClosingBackticks(ns, count: tickCount, from: idx + tickCount, limit: limit) {
+                if let closeTick = findClosingBackticks(ns, count: tickCount, from: idx + tickCount, limit: effectiveLimit) {
                     idx = closeTick + tickCount
                     continue
                 }
@@ -1460,24 +1463,24 @@ enum ObsidianMarkdownEngine {
                 continue
             }
             if cur == 0x24 {
-                if idx + 1 < limit && ns.character(at: idx + 1) == 0x24 {
+                if idx + 1 < effectiveLimit && ns.character(at: idx + 1) == 0x24 {
                     idx += 2
                     continue
                 }
-                if let mathClose = findInlineMathClose(ns, from: idx, limit: limit) {
+                if let mathClose = findInlineMathClose(ns, from: idx, limit: effectiveLimit) {
                     idx = mathClose + 1
                     continue
                 }
             }
-            if cur == 0x25 && idx + 1 < limit && ns.character(at: idx + 1) == 0x25 {
-                if let commentClose = findClosingPair(ns, char: 0x25, from: idx + 2, limit: limit) {
+            if cur == 0x25 && idx + 1 < effectiveLimit && ns.character(at: idx + 1) == 0x25 {
+                if let commentClose = findClosingPair(ns, char: 0x25, from: idx + 2, limit: effectiveLimit) {
                     idx = commentClose + 2
                     continue
                 }
             }
             if cur == char {
                 var run = 0
-                while idx + run < limit && ns.character(at: idx + run) == char {
+                while idx + run < effectiveLimit && ns.character(at: idx + run) == char {
                     run += 1
                 }
                 if run == count {
@@ -1516,8 +1519,9 @@ enum ObsidianMarkdownEngine {
         if first == 0x20 || first == 0x09 || first == 0x0A || first == 0x0D || first == 0x24 {
             return nil
         }
+        let effectiveLimit = min(limit, contentStart + maxInlineScanDistance)
         var idx = contentStart
-        while idx < limit {
+        while idx < effectiveLimit {
             let c = ns.character(at: idx)
             if c == 0x0A || c == 0x0D { return nil }
             if c == 0x5C {
@@ -1650,9 +1654,10 @@ enum ObsidianMarkdownEngine {
     }
 
     private static func matchLink(_ ns: NSString, from start: Int, limit: Int, baseOffset: Int) -> (token: InlineToken, nextIndex: Int)? {
+        let labelLimit = min(limit, start + 1 + maxInlineScanDistance)
         var closeBracket: Int?
         var idx = start + 1
-        while idx < limit {
+        while idx < labelLimit {
             let c = ns.character(at: idx)
             if c == 0x5C {
                 idx += 2
@@ -1671,12 +1676,13 @@ enum ObsidianMarkdownEngine {
 
         let urlStart = rb + 2
         guard urlStart < limit else { return nil }
+        let urlLimit = min(limit, urlStart + 2048)
 
         var closeParen: Int?
         let isAngleURL = ns.character(at: urlStart) == 0x3C // '<'
         if isAngleURL {
             idx = urlStart + 1
-            while idx < limit {
+            while idx < urlLimit {
                 let c = ns.character(at: idx)
                 if c == 0x0A || c == 0x0D { return nil }
                 if c == 0x3E { // '>'
@@ -1695,7 +1701,7 @@ enum ObsidianMarkdownEngine {
         } else {
             var depth = 1
             idx = urlStart
-            while idx < limit {
+            while idx < urlLimit {
                 let c = ns.character(at: idx)
                 if c == 0x5C {
                     idx += 2
@@ -2995,7 +3001,7 @@ enum ObsidianMarkdownEngine {
         )
     }
 
-    static func activeFormatState(in text: String, selectedRange: NSRange) -> ActiveFormatState {
+    static func activeFormatState(in text: String, selectedRange: NSRange, document: ParsedDocument? = nil) -> ActiveFormatState {
         var state = ActiveFormatState()
         let ns = text as NSString
         let totalLen = ns.length
@@ -3005,7 +3011,7 @@ enum ObsidianMarkdownEngine {
         let selEnd = max(selStart, min(NSMaxRange(selectedRange), totalLen))
         let safeSel = NSRange(location: selStart, length: selEnd - selStart)
 
-        let doc = parse(text: text)
+        let doc = document ?? parse(text: text)
 
         var matchedHeadingLevel: Int?
         var headingSelectionIsUniform = true

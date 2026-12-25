@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import shutil
 import signal
 import subprocess
@@ -21,6 +22,25 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+_LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _is_safe_path_component(name: str) -> bool:
+    if not name or name.strip() != name or name in (".", ".."):
+        return False
+    if "/" in name or "\\" in name or "\x00" in name:
+        return False
+    return not any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in name)
+
+
+def _is_in_app_bundle(path: Path) -> bool:
+    current = path.resolve()
+    for parent in (current, *current.parents):
+        if parent.suffix == ".app" and (parent / "Contents" / "Resources").is_dir():
+            return True
+    return False
+
+
 def _looks_like_checkout(path: Path) -> bool:
     return (path / "asr-catalog.json").is_file() and (
         (path / "build.sh").is_file() or (path / "LectureNotesApp.swift").is_file()
@@ -28,11 +48,14 @@ def _looks_like_checkout(path: Path) -> bool:
 
 
 def resolve_project_root() -> Path:
-    override = os.environ.get("LECTURE_NOTES_ROOT", "").strip()
-    if override:
-        return Path(override).expanduser().resolve()
+    script_dir = Path(__file__).resolve().parent
+    in_bundle = _is_in_app_bundle(script_dir)
+    if not in_bundle:
+        override = os.environ.get("LECTURE_NOTES_ROOT", "").strip()
+        if override:
+            return Path(override).expanduser().resolve()
 
-    starts = [Path(__file__).resolve().parent, Path.cwd()]
+    starts = [script_dir] if in_bundle else [script_dir, Path.cwd()]
     for start in starts:
         current = start
         for _ in range(8):
@@ -43,7 +66,7 @@ def resolve_project_root() -> Path:
             current = current.parent
 
     support = Path.home() / "Library" / "Application Support" / "Lecture Notes"
-    support.mkdir(parents=True, exist_ok=True)
+    support.mkdir(parents=True, exist_ok=True, mode=0o700)
     return support
 
 
@@ -62,11 +85,11 @@ MANAGED_BINARIES = ("llama-server", "whisper-server")
 
 
 def _ps_bin() -> str:
-    return shutil.which("ps") or "/bin/ps"
+    return "/bin/ps" if os.access("/bin/ps", os.X_OK) else (shutil.which("ps") or "/bin/ps")
 
 
 def _lsof_bin() -> str:
-    return shutil.which("lsof") or "/usr/sbin/lsof"
+    return "/usr/sbin/lsof" if os.access("/usr/sbin/lsof", os.X_OK) else (shutil.which("lsof") or "/usr/sbin/lsof")
 
 
 def load_catalog(
@@ -116,13 +139,25 @@ def build_servers(
         if candidate.is_file():
             resolved_custom_path = candidate
     catalog = load_catalog(resolved_catalog, custom_models_path=resolved_custom_path)
+    models_root = resolved_models_dir.resolve()
     servers: dict[str, dict[str, Any]] = {}
     for model in catalog.get("models", []):
         server_key = model.get("serverKey")
         port = model.get("port")
         if not server_key or port is None:
             continue
-        model_dir_name = model.get("modelDir") or model["id"]
+        try:
+            port_int = int(port)
+        except (TypeError, ValueError):
+            continue
+        if not (1024 <= port_int <= 65535):
+            continue
+        model_dir_name = str(model.get("modelDir") or model["id"])
+        if not _is_safe_path_component(model_dir_name):
+            continue
+        model_dir = (models_root / model_dir_name).resolve()
+        if model_dir == models_root or not model_dir.is_relative_to(models_root):
+            continue
         runtime = model.get("runtime") or ""
         pidfile = "whisper-server.pid" if runtime == "whisper_server" else "llama-server.pid"
         files = model.get("files") or []
@@ -130,8 +165,8 @@ def build_servers(
             "server_key": server_key,
             "model_id": model["id"],
             "name": model.get("name") or server_key,
-            "port": int(port),
-            "dir": resolved_models_dir / model_dir_name,
+            "port": port_int,
+            "dir": model_dir,
             "pidfile": pidfile,
             "last_used": ".last-used",
             "files": files,
@@ -160,8 +195,10 @@ def is_model_installed(cfg: dict[str, Any]) -> bool:
         filename = entry.get("filename")
         if not filename:
             continue
-        path = model_dir / filename
-        if not path.is_file() or path.stat().st_size == 0:
+        if not _is_safe_path_component(str(filename)):
+            return False
+        path = model_dir / str(filename)
+        if path.is_symlink() or not path.is_file() or path.stat().st_size == 0:
             return False
     return True
 
@@ -190,16 +227,31 @@ def _ps_args(pid: int) -> str | None:
     return args if args else None
 
 
-def _is_managed_server_args(args: str | None) -> bool:
+def _is_managed_server_args(args: str | None, expected_port: int | None = None) -> bool:
     if not args:
         return False
-    return any(bin_name in args for bin_name in MANAGED_BINARIES)
+    try:
+        argv = shlex.split(args)
+    except ValueError:
+        argv = args.split()
+    if not argv or Path(argv[0]).name not in MANAGED_BINARIES:
+        return False
+    if expected_port is not None:
+        port_str = str(expected_port)
+        for idx, token in enumerate(argv):
+            if token == "--port" and idx + 1 < len(argv) and argv[idx + 1] == port_str:
+                return True
+            if token == f"--port={port_str}":
+                return True
+        return False
+    return True
 
 
 def health_ok(port: int) -> bool:
     """Return True if http://127.0.0.1:<port>/health responds with HTTP 200."""
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=0.5) as r:
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/health", method="GET")
+        with _LOOPBACK_OPENER.open(req, timeout=0.5) as r:
             return r.status == 200
     except Exception:
         return False
@@ -244,7 +296,7 @@ def find_server_pid(cfg: dict[str, Any]) -> int | None:
             pid = None
         if pid is not None and pid > 0 and _pid_alive(pid):
             args = _ps_args(pid)
-            if _is_managed_server_args(args) and (str(port) in (args or "") or health_ok(port)):
+            if _is_managed_server_args(args, expected_port=port) or (_is_managed_server_args(args) and health_ok(port)):
                 return pid
 
     try:
@@ -297,7 +349,11 @@ def _stop_server_cfg(cfg: dict[str, Any]) -> str | None:
             label = f"{cfg['name']} ({cfg['server_key']}, pid {pid})"
 
     try:
-        pid_path.unlink(missing_ok=True)
+        if not pid_path.is_symlink():
+            pid_path.unlink(missing_ok=True)
+        key_path = cfg["dir"] / ".llama-server.key"
+        if not key_path.is_symlink():
+            key_path.unlink(missing_ok=True)
     except OSError:
         pass
 

@@ -16,13 +16,29 @@ enum NoteQuickOpen {
         return components.url
     }
 
+    private static let allowedNoteExtensions: Set<String> = ["md", "markdown", "txt"]
+
+    static func isSafeNoteFile(at url: URL) -> Bool {
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+              values.isSymbolicLink != true,
+              values.isRegularFile == true else {
+            return false
+        }
+        let resolved = url.resolvingSymlinksInPath().standardizedFileURL
+        guard allowedNoteExtensions.contains(resolved.pathExtension.lowercased()),
+              !FileManager.default.isExecutableFile(atPath: resolved.path) else {
+            return false
+        }
+        return true
+    }
+
     @discardableResult
     static func openInObsidian(path: String) -> Bool {
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
-        let standardized = URL(fileURLWithPath: trimmed).standardizedFileURL.path
-        guard FileManager.default.fileExists(atPath: standardized),
-              let url = obsidianURL(forFilePath: standardized) else {
+        let fileURL = URL(fileURLWithPath: trimmed).standardizedFileURL
+        guard isSafeNoteFile(at: fileURL),
+              let url = obsidianURL(forFilePath: fileURL.path) else {
             return false
         }
         return NSWorkspace.shared.open(url)
@@ -33,7 +49,7 @@ enum NoteQuickOpen {
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
         let url = URL(fileURLWithPath: trimmed).standardizedFileURL
-        guard FileManager.default.fileExists(atPath: url.path) else {
+        guard isSafeNoteFile(at: url) else {
             return false
         }
         return NSWorkspace.shared.open(url)

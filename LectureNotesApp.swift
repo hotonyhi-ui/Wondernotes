@@ -637,6 +637,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private var paneModeSwitch: PaneModeSwitch!
     private var paneMode: MainWindowLayout.PaneMode = MainWindowLayout.defaultPaneMode
     private var exportSheetController: LectureExportSheetController?
+    private var setupGuideSheetController: SetupGuideSheetController?
     private var transcriptDrawerView: TranscriptDrawerView!
     private var drawerResizeHandle: DrawerResizeHandleView!
     private var drawerWidthConstraint: NSLayoutConstraint!
@@ -1303,11 +1304,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                 self.selectLecture(id: match.id)
                 return
             }
-            var allowed = CharacterSet.urlQueryAllowed
-            allowed.remove(charactersIn: "&=+#")
-            if NoteQuickOpen.isObsidianInstalled,
-               let encoded = noteName.addingPercentEncoding(withAllowedCharacters: allowed),
-               let url = URL(string: "obsidian://open?file=\(encoded)") {
+            guard !noteName.hasPrefix("/"),
+                  !noteName.split(separator: "/").contains("..") else {
+                self.setStatus("Invalid wikilink target: [[\(noteName)]].")
+                return
+            }
+            var components = URLComponents()
+            components.scheme = "obsidian"
+            components.host = "open"
+            components.queryItems = [URLQueryItem(name: "file", value: noteName)]
+            if NoteQuickOpen.isObsidianInstalled, let url = components.url {
                 NSWorkspace.shared.open(url)
             } else {
                 self.setStatus("No matching lecture for [[\(noteName)]].")
@@ -1690,6 +1696,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         loadLanguageOptions()
         startServerPollTimer()
         refreshServerStatus()
+        #if !WONDERNOTES_RELEASE
         if ProcessInfo.processInfo.environment["LECTURE_NOTES_AUTOSTART"] == "1" {
             // Give the language picker time to load the saved choice first.
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
@@ -1703,6 +1710,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         schedulePaneModeTestIfRequested()
         scheduleSelectLectureTestIfRequested()
         scheduleMakeNoteTestIfRequested()
+        #endif
         let previousNotesFolder = settings.storedNotesFolderPath
         _ = settings.ensureNotesFolderExists()
         promptForNotesFolderIfNeeded()
@@ -1727,6 +1735,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         return popup
     }
 
+    #if !WONDERNOTES_RELEASE
     /// Test only: LECTURE_NOTES_TEST_SHORTCUT="time:key,time:key,..." (seconds after launch).
     /// key is "p" (Command-Shift-P), "s" (Command-Shift-S) or "plainp" (P with no modifiers).
     /// Each sends a key event through NSApp.sendEvent, the app's own event path. Not a real key press.
@@ -1854,6 +1863,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             }
         }
     }
+    #endif
 
 
     private func installMenu() {
@@ -1935,6 +1945,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         showItem.target = self
         windowMenu.addItem(showItem)
         windowItem.submenu = windowMenu
+
+        let helpItem = NSMenuItem()
+        mainMenu.addItem(helpItem)
+        let helpMenu = NSMenu(title: "Help")
+        let permissionGuideItem = NSMenuItem(
+            title: "Audio Permission Setup…",
+            action: #selector(openAudioPermissionGuideAction),
+            keyEquivalent: ""
+        )
+        permissionGuideItem.target = self
+        helpMenu.addItem(permissionGuideItem)
+        helpItem.submenu = helpMenu
+        NSApp.helpMenu = helpMenu
 
         NSApp.mainMenu = mainMenu
     }
@@ -2060,6 +2083,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
 
     @objc private func startRecording() {
         guard recorder == nil, !busy else { return }
+        if !SetupGuideLogic.shouldSuppressFirstRun(environment: ProcessInfo.processInfo.environment)
+            && !ScreenRecordingPermissionEnvironment.live.isGranted() {
+            presentRecordingPermissionSheet(startRecordingAfterGrant: true)
+            return
+        }
         flushDisplayedEdits()
         let wasViewingDraft = (selectedLectureID == nil)
         let priorLectureSpaceID = currentDisplayedLecture()?.spaceID
@@ -2109,9 +2137,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         updateEnginePopoverState()
         let process = Process()
         process.executableURL = URL(fileURLWithPath: recorderPath)
-        var recorderEnvironment = ProcessInfo.processInfo.environment
-        recorderEnvironment[LectureNotesPaths.rootEnvironmentKey] = LectureNotesPaths.projectRootURL.path
-        process.environment = recorderEnvironment
+        process.environment = sanitizedChildEnvironment()
         let input = Pipe()
         let output = Pipe()
         process.standardInput = input
@@ -2406,17 +2432,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         return nil
     }
 
+    private func isPathInsideConfiguredNotesFolders(_ path: String) -> Bool {
+        let candidateURL = URL(fileURLWithPath: path).standardizedFileURL
+        guard NoteQuickOpen.isSafeNoteFile(at: candidateURL) else { return false }
+        let resolvedPath = candidateURL.resolvingSymlinksInPath().standardizedFileURL.path
+        let allowedRoots = [settings.notesFolderPath, settings.chosenObsidianVaultPath]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        for root in allowedRoots {
+            let resolvedRoot = URL(fileURLWithPath: root, isDirectory: true)
+                .resolvingSymlinksInPath()
+                .standardizedFileURL
+                .path
+            let prefix = resolvedRoot.hasSuffix("/") ? resolvedRoot : resolvedRoot + "/"
+            if resolvedPath.hasPrefix(prefix) {
+                return true
+            }
+        }
+        return false
+    }
+
     private func resolveObsidianNotePath(for lecture: LectureRecord?, summaryText: String) -> String? {
-        let fm = FileManager.default
-        if let saved = lastSavedNotePath, !saved.isEmpty, fm.fileExists(atPath: saved) {
+        if let saved = lastSavedNotePath, !saved.isEmpty, isPathInsideConfiguredNotesFolders(saved) {
             return saved
         }
-        if let stored = lecture?.obsidianNotePath, !stored.isEmpty, fm.fileExists(atPath: stored) {
+        if let stored = lecture?.obsidianNotePath, !stored.isEmpty, isPathInsideConfiguredNotesFolders(stored) {
             return stored
         }
         if let extracted = MarkdownSummaryRenderer.extractSummary(from: summaryText).vaultPath,
            !extracted.isEmpty,
-           fm.fileExists(atPath: extracted) {
+           isPathInsideConfiguredNotesFolders(extracted) {
             return extracted
         }
         return nil
@@ -2535,16 +2580,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         summaryInspectorView?.setNoteActionsEnabled(enabled, obsidianInstalled: NoteQuickOpen.isObsidianInstalled)
     }
 
+    @objc private func openAudioPermissionGuideAction() {
+        presentRecordingPermissionSheet(startRecordingAfterGrant: false)
+    }
+
+    private func presentRecordingPermissionSheet(startRecordingAfterGrant: Bool) {
+        if window.attachedSheet != nil {
+            window.makeKeyAndOrderFront(nil)
+            return
+        }
+        let controller = SetupGuideSheetController(
+            mode: .recordingPermissionRequired(startRecordingAfterGrant: startRecordingAfterGrant)
+        ) { [weak self] result in
+            guard let self else { return }
+            self.setupGuideSheetController = nil
+            if case .permissionGranted(let shouldStart) = result, shouldStart {
+                DispatchQueue.main.async {
+                    self.startRecording()
+                }
+            }
+        }
+        guard let sheetWindow = controller.window else { return }
+        setupGuideSheetController = controller
+        window.beginSheet(sheetWindow) { [weak self] _ in
+            self?.setupGuideSheetController = nil
+        }
+    }
+
     private func promptForNotesFolderIfNeeded() {
-        let env = ProcessInfo.processInfo.environment
-        if env["LECTURE_NOTES_AUTOSTART"] == "1"
-            || env["LECTURE_NOTES_TEST_SHORTCUT"] != nil
-            || env["LECTURE_NOTES_TEST_PAUSE"] != nil
-            || env["LECTURE_NOTES_TEST_SEARCH"] != nil
-            || env["LECTURE_NOTES_TEST_SUMMARY"] != nil
-            || env["LECTURE_NOTES_TEST_SELECT_LECTURE"] != nil
-            || env["LECTURE_NOTES_TEST_PANE_MODE"] != nil
-            || env["LECTURE_NOTES_TEST_MAKE_NOTE"] != nil {
+        if SetupGuideLogic.shouldSuppressFirstRun(environment: ProcessInfo.processInfo.environment) {
             settings.hasChosenNotesFolder = true
             _ = settings.ensureNotesFolderExists()
             return
@@ -2554,35 +2618,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             return
         }
 
-        let alert = NSAlert()
-        alert.messageText = "Where should lecture notes be saved?"
-        alert.informativeText = "Notes are Markdown files. You can keep them in Documents, or choose a folder in iCloud Drive, Google Drive, Dropbox, or OneDrive."
-        alert.addButton(withTitle: "Use Documents/Lecture Notes")
-        alert.addButton(withTitle: "Choose Folder…")
-        let detected = NotesDestination.detectedCloudFolders()
-        let cloudChoice = detected.first(where: { $0.provider == .googleDrive })
-            ?? detected.first(where: { $0.provider == .iCloudDrive })
-        if let cloudChoice {
-            alert.addButton(withTitle: "Use \(cloudChoice.provider.displayName)")
-        }
-
-        let apply: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+        let controller = SetupGuideSheetController(
+            mode: .firstRunWelcome,
+            defaultNotesFolderPath: AppSettings.defaultVaultPath
+        ) { [weak self] result in
             guard let self else { return }
-            switch response {
-            case .alertSecondButtonReturn:
-                self.chooseNotesFolderFromFirstRun()
-            case .alertThirdButtonReturn:
-                if let cloudChoice {
-                    self.applyNotesFolder(NotesDestination.suggestedNotesFolder(in: cloudChoice.url).path)
-                } else {
-                    self.applyNotesFolder(AppSettings.defaultVaultPath)
+            self.setupGuideSheetController = nil
+            switch result {
+            case .completedFirstRun(let path):
+                self.applyNotesFolder(path)
+            case .chooseCustomNotesFolder:
+                DispatchQueue.main.async {
+                    self.chooseNotesFolderFromFirstRun()
                 }
-            default:
-                self.applyNotesFolder(AppSettings.defaultVaultPath)
+            case .permissionGranted, .dismissed:
+                break
             }
         }
-
-        alert.beginSheetModal(for: window, completionHandler: apply)
+        guard let sheetWindow = controller.window else { return }
+        setupGuideSheetController = controller
+        window.beginSheet(sheetWindow) { [weak self] _ in
+            self?.setupGuideSheetController = nil
+        }
     }
 
     private func chooseNotesFolderFromFirstRun() {
@@ -3013,8 +3070,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         if provider == .customOpenAI {
             let baseURL = settings.customOpenAIBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
             let customModel = settings.customOpenAIModelID.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !baseURL.isEmpty {
-                env["LECTURE_NOTES_CUSTOM_BASE_URL"] = baseURL
+            if let validated = KeychainHelper.validateCustomOpenAIBaseURL(baseURL) {
+                env["LECTURE_NOTES_CUSTOM_BASE_URL"] = validated.absoluteString
             }
             if !customModel.isEmpty {
                 env["LECTURE_NOTES_CUSTOM_MODEL"] = customModel
@@ -3069,10 +3126,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         DispatchQueue.main.async { self.setStatus("Saving note…") }
         _ = settings.ensureNotesFolderExists()
         let vaultPath = settings.notesFolderPath
-        var saveArgs = [summary.path, transcript.path, title, "--vault", vaultPath]
+        var saveArgs = ["--vault", vaultPath, "--title", title]
         if let notesFileURL {
             saveArgs.append(contentsOf: ["--notes", notesFileURL.path])
         }
+        saveArgs.append(contentsOf: ["--", summary.path, transcript.path])
         let saved = run(savePath, saveArgs)
         if saved.code != 0 {
             return ("Save failed.", saved.output, nil, summary, transcript)
@@ -3137,6 +3195,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         }
     }
 
+    private func sanitizedChildEnvironment(overrides: [String: String]? = nil) -> [String: String] {
+        let current = ProcessInfo.processInfo.environment
+        var clean: [String: String] = [
+            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin",
+            "PYTHONNOUSERSITE": "1",
+        ]
+        for key in ["HOME", "TMPDIR", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TERM"] {
+            if let value = current[key] {
+                clean[key] = value
+            }
+        }
+        #if !WONDERNOTES_RELEASE
+        clean[LectureNotesPaths.rootEnvironmentKey] = LectureNotesPaths.projectRootURL.path
+        #endif
+        if let overrides, !overrides.isEmpty {
+            for (key, value) in overrides {
+                clean[key] = value
+            }
+        }
+        return clean
+    }
+
     private func run(
         _ launchPath: String,
         _ arguments: [String],
@@ -3146,14 +3226,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let process = Process()
         process.executableURL = URL(fileURLWithPath: launchPath)
         process.arguments = arguments
-        var merged = ProcessInfo.processInfo.environment
-        merged[LectureNotesPaths.rootEnvironmentKey] = LectureNotesPaths.projectRootURL.path
-        if let environment, !environment.isEmpty {
-            for (key, value) in environment {
-                merged[key] = value
-            }
-        }
-        process.environment = merged
+        process.environment = sanitizedChildEnvironment(overrides: environment)
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = pipe
@@ -5925,8 +5998,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                 if result.code == 0, let saved = try? String(contentsOf: output, encoding: .utf8) {
                     text = saved.trimmingCharacters(in: .whitespacesAndNewlines)
                 } else if result.code != 0 {
-                    let detail = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
-                    appendLiveLog("chunk transcribe failed (\(result.code)): \(detail)")
+                    var detail = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
+                    for provider in CloudASRProvider.allCases {
+                        if let secret = KeychainHelper.apiKey(for: provider), !secret.isEmpty {
+                            detail = detail.replacingOccurrences(of: secret, with: "[redacted]")
+                        }
+                    }
+                    appendLiveLog("chunk transcribe failed (\(result.code)): \(detail.prefix(500))")
                 }
                 if text == "(no speech recognized)" { text = "" }
             }
@@ -5939,7 +6017,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             let now = Date()
             let sinceStart = now.timeIntervalSince(startedAt)
             let delay = sinceStart - chunkEnd
+            #if WONDERNOTES_RELEASE
+            appendLiveLog(String(format: "chunk %.1f-%.1fs locale=%@ model=%@ final=%@ shown %.1fs after start, delay %.1fs, chars=%d", consumed - take, chunkEnd, localeId, liveModel.id, final ? "yes" : "no", sinceStart, delay, text.count))
+            #else
             appendLiveLog(String(format: "chunk %.1f-%.1fs locale=%@ model=%@ final=%@ shown %.1fs after start, delay %.1fs: %@", consumed - take, chunkEnd, localeId, liveModel.id, final ? "yes" : "no", sinceStart, delay, text))
+            #endif
         }
         return LiveOutcome(consumed: consumed, pieces: pieces, segments: segments, moreExpected: false)
     }
@@ -5990,13 +6072,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let stamp = ISO8601DateFormatter().string(from: Date())
         let data = Data((stamp + " " + line + "\n").utf8)
         let logPath = liveLogPath
+        let maxLogBytes: off_t = 1024 * 1024
         liveLogQueue.async {
-            if let handle = FileHandle(forWritingAtPath: logPath) {
-                handle.seekToEndOfFile()
-                handle.write(data)
-                try? handle.close()
-            } else {
-                try? data.write(to: URL(fileURLWithPath: logPath))
+            let parent = URL(fileURLWithPath: logPath).deletingLastPathComponent()
+            try? FileManager.default.createDirectory(
+                at: parent,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            var st = stat()
+            if lstat(logPath, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG, st.st_size > maxLogBytes {
+                let truncFD = open(logPath, O_WRONLY | O_TRUNC | O_NOFOLLOW, 0o600)
+                if truncFD >= 0 {
+                    close(truncFD)
+                }
+            }
+            let fd = open(logPath, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0o600)
+            guard fd >= 0 else { return }
+            defer { close(fd) }
+            data.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                _ = Darwin.write(fd, base, raw.count)
             }
         }
     }

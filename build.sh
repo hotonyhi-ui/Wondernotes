@@ -5,11 +5,12 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT"
 
 APP_BUNDLE="$ROOT/Wondernotes.app"
-SIGN_IDENTITY="Lecture Notes Local Signing"
+SIGN_IDENTITY="${SIGN_IDENTITY:-Lecture Notes Local Signing}"
+DEFAULT_SIGN_IDENTITY="Lecture Notes Local Signing"
 EXPECTED_REQ='designated => identifier "com.tony.lecturenotes" and certificate root = H"789e8dfb82fb11707ab7196cb41d2a86f00184bb"'
 
 echo "Compiling LectureNotesApp.swift (with helpers) -> lecture-notes-app..."
-swiftc -O -parse-as-library -target arm64-apple-macos26.0 \
+swiftc -O -DWONDERNOTES_RELEASE -parse-as-library -target arm64-apple-macos26.0 \
   "$ROOT/LectureNotesApp.swift" \
   "$ROOT/AppSettings.swift" \
   "$ROOT/NotesDestination.swift" \
@@ -39,17 +40,18 @@ swiftc -O -parse-as-library -target arm64-apple-macos26.0 \
   "$ROOT/LectureAudioPlayerBar.swift" \
   "$ROOT/SpacesSidebarView.swift" \
   "$ROOT/SettingsWindowController.swift" \
+  "$ROOT/SetupGuideSheetController.swift" \
   "$ROOT/LectureNotesPaths.swift" \
   -o "$ROOT/lecture-notes-app"
 
 echo "Compiling LectureRecorder.swift -> lecture-recorder..."
-swiftc -O -parse-as-library -target arm64-apple-macos13.0 "$ROOT/LectureRecorder.swift" "$ROOT/LectureNotesPaths.swift" -o "$ROOT/lecture-recorder"
+swiftc -O -DWONDERNOTES_RELEASE -parse-as-library -target arm64-apple-macos13.0 "$ROOT/LectureRecorder.swift" "$ROOT/LectureNotesPaths.swift" -o "$ROOT/lecture-recorder"
 
 echo "Compiling TranscribeRecording.swift -> transcribe-recording..."
-swiftc -O -parse-as-library -target arm64-apple-macos26.0 "$ROOT/TranscribeRecording.swift" "$ROOT/LectureNotesPaths.swift" -o "$ROOT/transcribe-recording"
+swiftc -O -DWONDERNOTES_RELEASE -parse-as-library -target arm64-apple-macos26.0 "$ROOT/TranscribeRecording.swift" "$ROOT/LectureNotesPaths.swift" -o "$ROOT/transcribe-recording"
 
 echo "Compiling SummarizeTranscript.swift -> summarize-transcript..."
-swiftc -O -parse-as-library -target arm64-apple-macos26.0 "$ROOT/SummarizeTranscript.swift" -o "$ROOT/summarize-transcript"
+swiftc -O -DWONDERNOTES_RELEASE -parse-as-library -target arm64-apple-macos26.0 "$ROOT/SummarizeTranscript.swift" -o "$ROOT/summarize-transcript"
 
 echo "Updating Wondernotes.app bundle..."
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
@@ -76,17 +78,27 @@ chmod +x \
   "$APP_BUNDLE/Contents/Resources/transcribe-recording" \
   "$APP_BUNDLE/Contents/Resources/summarize-transcript"
 
-echo "Signing Wondernotes.app with \"$SIGN_IDENTITY\"..."
-codesign --force --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
+echo "Signing Wondernotes.app inside-out with Hardened Runtime using \"$SIGN_IDENTITY\"..."
+# Note: add --timestamp when signing with an Apple Developer ID certificate.
+for helper in \
+  "$APP_BUNDLE/Contents/Resources/lecture-recorder" \
+  "$APP_BUNDLE/Contents/Resources/transcribe-recording" \
+  "$APP_BUNDLE/Contents/Resources/summarize-transcript"; do
+  codesign --force --options runtime --sign "$SIGN_IDENTITY" "$helper"
+done
+codesign --force --options runtime --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
 
 echo "Verifying code signature and designated requirement..."
+codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
 VERIFY_OUTPUT="$(codesign -dv --requirements - "$APP_BUNDLE" 2>&1)"
 printf '%s\n' "$VERIFY_OUTPUT"
 
-if ! printf '%s\n' "$VERIFY_OUTPUT" | grep -Fq "$EXPECTED_REQ"; then
-  echo "ERROR: Designated requirement did not match expected value:" >&2
-  echo "  $EXPECTED_REQ" >&2
-  exit 1
+if [[ "$SIGN_IDENTITY" == "$DEFAULT_SIGN_IDENTITY" ]]; then
+  if ! printf '%s\n' "$VERIFY_OUTPUT" | grep -Fq "$EXPECTED_REQ"; then
+    echo "ERROR: Designated requirement did not match expected value:" >&2
+    echo "  $EXPECTED_REQ" >&2
+    exit 1
+  fi
 fi
 
 echo "Build and signing verification succeeded."

@@ -574,7 +574,19 @@ final class AppSettings {
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         }
         set {
-            defaults.set(newValue.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Keys.customOpenAIBaseURL)
+            let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                defaults.set("", forKey: Keys.customOpenAIBaseURL)
+                return
+            }
+            guard let components = URLComponents(string: trimmed),
+                  components.user == nil,
+                  components.password == nil,
+                  components.query == nil,
+                  components.fragment == nil else {
+                return
+            }
+            defaults.set(trimmed, forKey: Keys.customOpenAIBaseURL)
         }
     }
 

@@ -11,10 +11,13 @@ import argparse
 import base64
 import fcntl
 import hashlib
+import ipaddress
 import json
 import mimetypes
 import os
+import re
 import secrets
+import shlex
 import shutil
 import socket
 import struct
@@ -30,6 +33,87 @@ import wave
 from pathlib import Path
 from typing import Any
 
+_ORIG_URLOPEN = urllib.request.urlopen
+_SENSITIVE_ENV_KEYS = (
+    "LECTURE_NOTES_ASR_API_KEY",
+    "LECTURE_NOTES_CUSTOM_BASE_URL",
+    "LECTURE_NOTES_CUSTOM_MODEL",
+)
+_GEMINI_FILE_NAME_RE = re.compile(r"^files/[A-Za-z0-9._-]+$")
+_MULTIPART_UNSAFE_RE = re.compile(r'[\r\n"\\\x00-\x1f\x7f]')
+_WS_MAX_HEADER_BYTES = 16 * 1024
+_WS_MAX_MESSAGE_BYTES = 16 * 1024 * 1024
+
+
+def _child_env() -> dict[str, str]:
+    env = os.environ.copy()
+    for key in _SENSITIVE_ENV_KEYS:
+        env.pop(key, None)
+    return env
+
+
+def _is_safe_path_component(name: str) -> bool:
+    if not name or name.strip() != name or name in (".", ".."):
+        return False
+    if "/" in name or "\\" in name or "\x00" in name:
+        return False
+    return not any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in name)
+
+
+def _write_private_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = text.encode("utf-8")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    fd = os.open(str(path), flags, 0o600)
+    try:
+        os.write(fd, data)
+    finally:
+        os.close(fd)
+
+
+class _NoAuthRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Reject cross-origin, downgrade, or authenticated redirects."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        auth_headers = {"authorization", "xi-api-key", "x-goog-api-key"}
+        if any(name.lower() in auth_headers for name, _ in req.header_items()):
+            raise urllib.error.HTTPError(
+                req.full_url, code, f"Refusing authenticated redirect ({msg})", headers, fp
+            )
+        old_p = urllib.parse.urlparse(req.full_url)
+        new_p = urllib.parse.urlparse(newurl)
+        if old_p.scheme.lower() == "https" and new_p.scheme.lower() != "https":
+            raise urllib.error.HTTPError(
+                req.full_url, code, "Refusing HTTPS-to-HTTP downgrade redirect", headers, fp
+            )
+        if new_p.scheme.lower() not in ("http", "https"):
+            raise urllib.error.HTTPError(
+                req.full_url, code, "Refusing redirect to non-HTTP(S) scheme", headers, fp
+            )
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_CLOUD_OPENER = urllib.request.build_opener(_NoAuthRedirectHandler())
+_LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoAuthRedirectHandler())
+
+
+def _open_url(req: Any, timeout: float, *, loopback: bool = False):
+    if urllib.request.urlopen is not _ORIG_URLOPEN:
+        return urllib.request.urlopen(req, timeout=timeout)
+    opener = _LOOPBACK_OPENER if loopback else _CLOUD_OPENER
+    return opener.open(req, timeout=timeout)
+
+
+def _is_in_app_bundle(path: Path) -> bool:
+    current = path.resolve()
+    for parent in (current, *current.parents):
+        if parent.suffix == ".app" and (parent / "Contents" / "Resources").is_dir():
+            return True
+    return False
+
+
 def _looks_like_checkout(path: Path) -> bool:
     return (path / "asr-catalog.json").is_file() and (
         (path / "build.sh").is_file() or (path / "LectureNotesApp.swift").is_file()
@@ -37,11 +121,14 @@ def _looks_like_checkout(path: Path) -> bool:
 
 
 def resolve_project_root() -> Path:
-    override = os.environ.get("LECTURE_NOTES_ROOT", "").strip()
-    if override:
-        return Path(override).expanduser().resolve()
+    script_dir = Path(__file__).resolve().parent
+    in_bundle = _is_in_app_bundle(script_dir)
+    if not in_bundle:
+        override = os.environ.get("LECTURE_NOTES_ROOT", "").strip()
+        if override:
+            return Path(override).expanduser().resolve()
 
-    starts = [Path(__file__).resolve().parent, Path.cwd()]
+    starts = [script_dir] if in_bundle else [script_dir, Path.cwd()]
     for start in starts:
         current = start
         for _ in range(8):
@@ -52,7 +139,7 @@ def resolve_project_root() -> Path:
             current = current.parent
 
     support = Path.home() / "Library" / "Application Support" / "Lecture Notes"
-    support.mkdir(parents=True, exist_ok=True)
+    support.mkdir(parents=True, exist_ok=True, mode=0o700)
     return support
 
 
@@ -190,24 +277,27 @@ def find_ffmpeg() -> str | None:
 
 def to_wav16k_file(src: Path, dest: Path) -> Path:
     """Decode any audio file to 16 kHz mono 16-bit PCM WAV using afconvert (ffmpeg fallback)."""
-    afconvert = shutil.which("afconvert") or "/usr/bin/afconvert"
+    resolved_src = src.expanduser().resolve()
+    resolved_dest = dest.expanduser().resolve()
+    afconvert = "/usr/bin/afconvert" if os.access("/usr/bin/afconvert", os.X_OK) else (shutil.which("afconvert") or "")
     af_err = ""
-    if Path(afconvert).exists():
-        cmd = [afconvert, str(src), str(dest), "-f", "WAVE", "-d", "LEI16@16000", "-c", "1"]
-        proc = subprocess.run(cmd, capture_output=True)
-        if proc.returncode == 0 and dest.is_file() and dest.stat().st_size > 44:
-            return dest
+    if afconvert and Path(afconvert).exists():
+        cmd = [afconvert, str(resolved_src), str(resolved_dest), "-f", "WAVE", "-d", "LEI16@16000", "-c", "1"]
+        proc = subprocess.run(cmd, capture_output=True, env=_child_env())
+        if proc.returncode == 0 and resolved_dest.is_file() and resolved_dest.stat().st_size > 44:
+            return resolved_dest
         af_err = proc.stderr.decode(errors="replace").strip()
 
     ffmpeg = find_ffmpeg()
     if ffmpeg:
         cmd = [
             ffmpeg, "-nostdin", "-y", "-loglevel", "error",
-            "-i", str(src), "-ac", "1", "-ar", "16000", "-f", "wav", str(dest),
+            "-protocol_whitelist", "file",
+            "-i", f"file:{resolved_src}", "-ac", "1", "-ar", "16000", "-f", "wav", str(resolved_dest),
         ]
-        proc = subprocess.run(cmd, capture_output=True)
-        if proc.returncode == 0 and dest.is_file() and dest.stat().st_size > 44:
-            return dest
+        proc = subprocess.run(cmd, capture_output=True, env=_child_env())
+        if proc.returncode == 0 and resolved_dest.is_file() and resolved_dest.stat().st_size > 44:
+            return resolved_dest
         ff_err = proc.stderr.decode(errors="replace").strip()
         raise ASRError(f"Audio conversion failed (afconvert: {af_err}; ffmpeg: {ff_err})")
 
@@ -268,9 +358,54 @@ def split_wav_by_bytes(wav_path: Path, tmp_dir: Path, max_data_bytes: int = OPEN
     return paths
 
 
+def _server_api_key_path(model_dir: Path) -> Path:
+    return model_dir / ".llama-server.key"
+
+
+def _read_server_api_key(model_dir: Path) -> str | None:
+    key_path = _server_api_key_path(model_dir)
+    try:
+        if key_path.is_symlink() or not key_path.is_file():
+            return None
+        key = key_path.read_text(encoding="utf-8").strip()
+        return key or None
+    except OSError:
+        return None
+
+
+def _managed_pid_matches(model_dir: Path, port: int) -> bool:
+    pid_path = model_dir / "llama-server.pid"
+    if not pid_path.is_file() or pid_path.is_symlink():
+        return False
+    try:
+        pid = int(pid_path.read_text(encoding="utf-8").strip())
+        if pid <= 0:
+            return False
+        os.kill(pid, 0)
+    except (ValueError, OSError):
+        return False
+    ps_bin = "/bin/ps" if os.access("/bin/ps", os.X_OK) else (shutil.which("ps") or "/bin/ps")
+    try:
+        proc = subprocess.run([ps_bin, "-p", str(pid), "-o", "args="], capture_output=True, text=True, timeout=2.0, env=_child_env())
+        if proc.returncode != 0:
+            return False
+        argv = shlex.split(proc.stdout.strip())
+    except Exception:
+        return False
+    if not argv or Path(argv[0]).name != "llama-server":
+        return False
+    for idx, token in enumerate(argv):
+        if token == "--port" and idx + 1 < len(argv) and argv[idx + 1] == str(port):
+            return True
+        if token == f"--port={port}":
+            return True
+    return False
+
+
 def _server_ready(port: int, timeout: float = 1.5) -> bool:
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=timeout) as r:
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/health", method="GET")
+        with _open_url(req, timeout=timeout, loopback=True) as r:
             return r.status == 200
     except Exception:
         return False
@@ -278,15 +413,20 @@ def _server_ready(port: int, timeout: float = 1.5) -> bool:
 
 def _touch_last_used(model_dir: Path) -> None:
     try:
-        model_dir.mkdir(parents=True, exist_ok=True)
-        (model_dir / ".last-used").write_text(f"{time.time():.3f}\n", encoding="utf-8")
+        model_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        _write_private_text(model_dir / ".last-used", f"{time.time():.3f}\n")
     except OSError:
         pass
 
 
 def _resolve_model_files(model: dict[str, Any]) -> tuple[Path, Path, Path | None]:
-    model_dir_name = model.get("modelDir") or model["id"]
-    model_dir = MODELS_DIR / model_dir_name
+    model_dir_name = str(model.get("modelDir") or model["id"])
+    if not _is_safe_path_component(model_dir_name):
+        raise ASRError(f"Invalid modelDir for model {model.get('id')}: {model_dir_name!r}")
+    models_root = MODELS_DIR.resolve()
+    model_dir = (models_root / model_dir_name).resolve()
+    if model_dir == models_root or not model_dir.is_relative_to(models_root):
+        raise ASRError(f"Model directory escapes models root for model {model.get('id')}.")
     model_path: Path | None = None
     mmproj_path: Path | None = None
     for f in model.get("files") or []:
@@ -294,7 +434,11 @@ def _resolve_model_files(model: dict[str, Any]) -> tuple[Path, Path, Path | None
         filename = f.get("filename")
         if not filename:
             continue
-        p = model_dir / filename
+        if not _is_safe_path_component(str(filename)):
+            raise ASRError(f"Invalid filename for model {model.get('id')}: {filename!r}")
+        p = (model_dir / str(filename)).resolve()
+        if not p.is_relative_to(model_dir):
+            raise ASRError(f"Model file escapes model directory for model {model.get('id')}.")
         if role == "model":
             model_path = p
         elif role == "mmproj":
@@ -311,6 +455,7 @@ def _stop_other_servers(keep_model_id: str) -> None:
         [str(MANAGE_SERVERS_BIN), "stop-others", keep_model_id],
         capture_output=True,
         text=True,
+        env=_child_env(),
     )
     if proc.returncode != 0:
         detail = proc.stderr.strip() or proc.stdout.strip()
@@ -320,8 +465,12 @@ def _stop_other_servers(keep_model_id: str) -> None:
 
 
 def _acquire_server_lock() -> Any:
-    MODELS_DIR.mkdir(parents=True, exist_ok=True)
-    lock_f = open(LOCK_PATH, "a+", encoding="utf-8")
+    MODELS_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    fd = os.open(str(LOCK_PATH), flags, 0o600)
+    lock_f = os.fdopen(fd, "a", encoding="utf-8")
     fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
     return lock_f
 
@@ -337,6 +486,8 @@ def ensure_llama_server(model: dict[str, Any]) -> tuple[Path, int]:
     """Ensure only this model's llama-server is running under flock."""
     model_id = model["id"]
     port = int(model["port"])
+    if not (1024 <= port <= 65535):
+        raise ASRError(f"Invalid local server port for {model_id}: {port}")
     model_dir, model_path, mmproj_path = _resolve_model_files(model)
 
     lock_f = _acquire_server_lock()
@@ -344,9 +495,11 @@ def ensure_llama_server(model: dict[str, Any]) -> tuple[Path, int]:
         _stop_other_servers(model_id)
 
         if _server_ready(port):
-            _touch_last_used(model_dir)
-            print(f"{model.get('name', model_id)} llama-server already running on port {port}", file=sys.stderr)
-            return model_dir, port
+            if _managed_pid_matches(model_dir, port):
+                _touch_last_used(model_dir)
+                print(f"{model.get('name', model_id)} llama-server already running on port {port}", file=sys.stderr)
+                return model_dir, port
+            raise ASRError(f"Port {port} is already occupied by an unmanaged process; refusing to send audio to it.")
 
         if not LLAMA_BIN.exists():
             raise ASRError(f"Missing llama-server binary: {LLAMA_BIN}")
@@ -355,9 +508,15 @@ def ensure_llama_server(model: dict[str, Any]) -> tuple[Path, int]:
         if mmproj_path is not None and not mmproj_path.is_file():
             raise ASRError(f"Missing mmproj file: {mmproj_path}. Download it from Settings first.")
 
-        model_dir.mkdir(parents=True, exist_ok=True)
+        model_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        key_path = _server_api_key_path(model_dir)
+        _write_private_text(key_path, secrets.token_urlsafe(32) + "\n")
         log_path = model_dir / "llama-server.log"
-        log_f = open(log_path, "ab", buffering=0)
+        log_flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+        if hasattr(os, "O_NOFOLLOW"):
+            log_flags |= os.O_NOFOLLOW
+        log_fd = os.open(str(log_path), log_flags, 0o600)
+        log_f = os.fdopen(log_fd, "ab", buffering=0)
         cmd = [
             str(LLAMA_BIN),
             "-m", str(model_path),
@@ -367,6 +526,9 @@ def ensure_llama_server(model: dict[str, Any]) -> tuple[Path, int]:
         cmd.extend([
             "--host", "127.0.0.1",
             "--port", str(port),
+            "--api-key-file", str(key_path),
+            "--cors-origins", "localhost",
+            "--no-cors-credentials",
             "-c", "4096",
             "-np", "1",
             "--jinja",
@@ -379,12 +541,13 @@ def ensure_llama_server(model: dict[str, Any]) -> tuple[Path, int]:
                 stdout=log_f,
                 stderr=subprocess.STDOUT,
                 cwd=str(ROOT),
+                env=_child_env(),
                 start_new_session=True,
             )
         finally:
             log_f.close()
 
-        (model_dir / "llama-server.pid").write_text(f"{proc.pid}\n", encoding="utf-8")
+        _write_private_text(model_dir / "llama-server.pid", f"{proc.pid}\n")
 
         deadline = time.monotonic() + SERVER_READY_TIMEOUT
         while time.monotonic() < deadline:
@@ -429,6 +592,7 @@ def _transcribe_llama_chat_chunk(
     wav_bytes: bytes,
     prompt_style: str,
     qwen_name: str | None,
+    server_api_key: str | None = None,
 ) -> str:
     b64_audio = base64.b64encode(wav_bytes).decode("ascii")
     if prompt_style == "granite":
@@ -461,14 +625,17 @@ def _transcribe_llama_chat_chunk(
         "temperature": TEMPERATURE,
         "max_tokens": MAX_TOKENS,
     }
+    headers = {"Content-Type": "application/json"}
+    if server_api_key:
+        headers["Authorization"] = f"Bearer {server_api_key}"
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}/v1/chat/completions",
         data=json.dumps(body).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers=headers,
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as r:
+        with _open_url(req, timeout=HTTP_TIMEOUT, loopback=True) as r:
             payload = json.load(r)
     except urllib.error.HTTPError as e:
         detail = e.read().decode(errors="replace")
@@ -490,8 +657,7 @@ def _write_segments_sidecar(output_path: Path, segments: list[dict[str, Any]]) -
         return
     sidecar = Path(str(output_path) + ".segments.json")
     try:
-        sidecar.parent.mkdir(parents=True, exist_ok=True)
-        sidecar.write_text(json.dumps(segments, ensure_ascii=False), encoding="utf-8")
+        _write_private_text(sidecar, json.dumps(segments, ensure_ascii=False))
     except Exception as e:
         print(f"WARNING: failed to write segments sidecar: {e}", file=sys.stderr)
 
@@ -503,6 +669,7 @@ def run_llama_chat(
     segments_out: list[dict[str, Any]] | None = None,
 ) -> str:
     model_dir, port = ensure_llama_server(model)
+    server_api_key = _read_server_api_key(model_dir)
     prompt_style = str(model.get("promptStyle") or "")
     default_chunk = 30.0 if prompt_style == "qwen_asr" else 120.0
     chunk_seconds = float(model.get("chunkSeconds") or default_chunk)
@@ -520,7 +687,7 @@ def run_llama_chat(
         for i, (start, end) in enumerate(ranges):
             chunk_path = tmp_path / f"chunk-{i}.wav"
             write_wav_chunk(wav_path, chunk_path, start, end)
-            text = _transcribe_llama_chat_chunk(port, chunk_path.read_bytes(), prompt_style, qwen_name)
+            text = _transcribe_llama_chat_chunk(port, chunk_path.read_bytes(), prompt_style, qwen_name, server_api_key=server_api_key)
             if text:
                 parts.append(text)
                 if segments_out is not None and rate > 0:
@@ -536,20 +703,29 @@ def run_llama_chat(
 class _LocalWebSocket:
     """Minimal stdlib RFC 6455 client for localhost ws:// connections."""
 
-    def __init__(self, host: str, port: int, path: str, timeout: float = 30.0) -> None:
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        path: str,
+        timeout: float = 30.0,
+        auth_token: str | None = None,
+    ) -> None:
         self.sock = socket.create_connection((host, port), timeout=timeout)
         self.sock.settimeout(timeout)
         self.buf = bytearray()
-        self._handshake(host, port, path)
+        self._handshake(host, port, path, auth_token=auth_token)
 
-    def _handshake(self, host: str, port: int, path: str) -> None:
+    def _handshake(self, host: str, port: int, path: str, auth_token: str | None = None) -> None:
         key = base64.b64encode(os.urandom(16)).decode("ascii")
         expected = base64.b64encode(hashlib.sha1((key + WS_GUID).encode("ascii")).digest()).decode("ascii")
+        auth_line = f"Authorization: Bearer {auth_token}\r\n" if auth_token else ""
         req = (
             f"GET {path} HTTP/1.1\r\n"
             f"Host: {host}:{port}\r\n"
             "Upgrade: websocket\r\n"
             "Connection: Upgrade\r\n"
+            f"{auth_line}"
             f"Sec-WebSocket-Key: {key}\r\n"
             "Sec-WebSocket-Version: 13\r\n"
             "\r\n"
@@ -561,6 +737,8 @@ class _LocalWebSocket:
             if not chunk:
                 raise ASRError("WebSocket handshake closed unexpectedly.")
             self.buf.extend(chunk)
+            if len(self.buf) > _WS_MAX_HEADER_BYTES:
+                raise ASRError("WebSocket handshake headers exceeded size limit.")
 
         head_end = self.buf.index(b"\r\n\r\n") + 4
         head = bytes(self.buf[:head_end]).decode("latin1")
@@ -608,6 +786,7 @@ class _LocalWebSocket:
 
     def recv_text(self) -> str | None:
         fragments: list[bytes] = []
+        total_bytes = 0
         in_msg = False
         while True:
             hdr = self._recv_exact(2)
@@ -619,6 +798,8 @@ class _LocalWebSocket:
                 length = struct.unpack("!H", self._recv_exact(2))[0]
             elif length == 127:
                 length = struct.unpack("!Q", self._recv_exact(8))[0]
+            if length > _WS_MAX_MESSAGE_BYTES:
+                raise ASRError("WebSocket frame exceeded size limit.")
             mask_key = self._recv_exact(4) if masked else b""
             payload = self._recv_exact(length)
             if masked:
@@ -633,8 +814,12 @@ class _LocalWebSocket:
                 continue
             if opcode in (0x1, 0x2):
                 fragments = [payload]
+                total_bytes = len(payload)
                 in_msg = True
             elif opcode == 0x0 and in_msg:
+                total_bytes += len(payload)
+                if total_bytes > _WS_MAX_MESSAGE_BYTES:
+                    raise ASRError("WebSocket message exceeded size limit.")
                 fragments.append(payload)
             else:
                 continue
@@ -664,7 +849,13 @@ def run_llama_realtime(audio_path: Path, model: dict[str, Any], locale: dict[str
             pcm_bytes = w.readframes(w.getnframes())
 
     frame_bytes = WS_FRAME_SAMPLES * 2
-    ws = _LocalWebSocket("127.0.0.1", port, "/v1/realtime", timeout=WS_IDLE_TIMEOUT)
+    ws = _LocalWebSocket(
+        "127.0.0.1",
+        port,
+        "/v1/realtime",
+        timeout=WS_IDLE_TIMEOUT,
+        auth_token=_read_server_api_key(model_dir),
+    )
     deltas: list[str] = []
     completed_parts: list[str] = []
     try:
@@ -752,7 +943,7 @@ def run_whisper_cpp(audio_path: Path, model: dict[str, Any], locale: dict[str, A
         to_wav16k_file(audio_path, wav_path)
         cmd = [str(WHISPER_BIN), "-m", str(model_path), "-l", lang_arg, "-f", str(wav_path)]
         print(f"Running whisper-transcribe (lang={lang_arg})…", file=sys.stderr)
-        proc = subprocess.run(cmd, capture_output=True, text=True)
+        proc = subprocess.run(cmd, capture_output=True, text=True, env=_child_env())
         if proc.stderr:
             sys.stderr.write(proc.stderr)
         if proc.returncode != 0:
@@ -770,14 +961,17 @@ def _encode_multipart(
     boundary = f"----LectureNotesASR{uuid.uuid4().hex}"
     chunks: list[bytes] = []
     for name, value in fields:
+        safe_field = _MULTIPART_UNSAFE_RE.sub("_", name)
         chunks.append(f"--{boundary}\r\n".encode("utf-8"))
-        chunks.append(f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode("utf-8"))
+        chunks.append(f'Content-Disposition: form-data; name="{safe_field}"\r\n\r\n'.encode("utf-8"))
         chunks.append(value.encode("utf-8"))
         chunks.append(b"\r\n")
-    safe_name = filename.replace('"', "_")
+    safe_name = _MULTIPART_UNSAFE_RE.sub("_", filename)
+    safe_file_field = _MULTIPART_UNSAFE_RE.sub("_", file_field)
+    safe_content_type = re.sub(r"[\r\n\x00-\x1f\x7f]", "", content_type)
     chunks.append(f"--{boundary}\r\n".encode("utf-8"))
-    chunks.append(f'Content-Disposition: form-data; name="{file_field}"; filename="{safe_name}"\r\n'.encode("utf-8"))
-    chunks.append(f"Content-Type: {content_type}\r\n\r\n".encode("utf-8"))
+    chunks.append(f'Content-Disposition: form-data; name="{safe_file_field}"; filename="{safe_name}"\r\n'.encode("utf-8"))
+    chunks.append(f"Content-Type: {safe_content_type}\r\n\r\n".encode("utf-8"))
     chunks.append(file_bytes)
     chunks.append(f"\r\n--{boundary}--\r\n".encode("utf-8"))
     return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
@@ -811,10 +1005,32 @@ def _require_api_key(provider_label: str) -> str:
     return key
 
 
+def _is_link_local_or_metadata_host(host: str) -> bool:
+    clean = host.strip("[]").lower()
+    if clean.startswith("fe80:"):
+        return True
+    try:
+        ip = ipaddress.ip_address(clean)
+        return ip.is_link_local
+    except ValueError:
+        return False
+
+
 def _normalize_openai_endpoint(base_url: str) -> str:
     url = base_url.strip().rstrip("/")
     if not url:
         raise ASRError("Missing custom OpenAI-compatible base URL (LECTURE_NOTES_CUSTOM_BASE_URL).")
+    parsed = urllib.parse.urlparse(url)
+    scheme = parsed.scheme.lower()
+    hostname = (parsed.hostname or "").lower()
+    if scheme not in ("http", "https") or not hostname:
+        raise ASRError("Custom OpenAI-compatible base URL must be a valid http(s) URL.")
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise ASRError("Custom OpenAI-compatible base URL must not contain embedded credentials, query parameters, or fragments.")
+    if _is_link_local_or_metadata_host(hostname):
+        raise ASRError("Custom OpenAI-compatible base URL must not target a link-local address.")
+    if scheme == "http" and hostname not in ("localhost", "127.0.0.1", "::1"):
+        raise ASRError("Custom OpenAI-compatible base URL must use https:// for non-loopback hosts.")
     if url.endswith("/v1/audio/transcriptions"):
         return url
     if url.endswith("/audio/transcriptions"):
@@ -829,9 +1045,10 @@ def _http_json_request(
     secret: str | None,
     context_label: str,
     timeout: float = HTTP_TIMEOUT,
+    loopback: bool = False,
 ) -> dict[str, Any]:
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with _open_url(req, timeout=timeout, loopback=loopback) as r:
             body = r.read().decode("utf-8", errors="replace")
             if not body.strip():
                 return {}
@@ -949,13 +1166,17 @@ def run_llama_audio_transcriptions(audio_path: Path, model: dict[str, Any], loca
                 file_bytes=chunk_path.read_bytes(),
                 content_type="audio/wav",
             )
+            req_headers = {"Content-Type": content_type}
+            server_api_key = _read_server_api_key(model_dir)
+            if server_api_key:
+                req_headers["Authorization"] = f"Bearer {server_api_key}"
             req = urllib.request.Request(
                 endpoint,
                 data=body,
-                headers={"Content-Type": content_type},
+                headers=req_headers,
                 method="POST",
             )
-            payload = _http_json_request(req, None, f"{model.get('name', model['id'])} llama-server")
+            payload = _http_json_request(req, server_api_key, f"{model.get('name', model['id'])} llama-server", loopback=True)
             text = str(payload.get("text") or "").strip()
             if text:
                 parts.append(text)
@@ -1096,7 +1317,7 @@ def _gemini_upload_file(api_key: str, audio_path: Path, mime_type: str) -> tuple
         method="POST",
     )
     try:
-        with urllib.request.urlopen(start_req, timeout=HTTP_TIMEOUT) as r:
+        with _open_url(start_req, timeout=HTTP_TIMEOUT, loopback=False) as r:
             upload_url = r.headers.get("X-Goog-Upload-URL") or r.headers.get("x-goog-upload-url")
     except urllib.error.HTTPError as e:
         detail = redact_secret(e.read().decode("utf-8", errors="replace"), api_key)
@@ -1106,6 +1327,16 @@ def _gemini_upload_file(api_key: str, audio_path: Path, mime_type: str) -> tuple
 
     if not upload_url:
         raise ASRError("Gemini upload init did not return X-Goog-Upload-URL header.")
+
+    parsed_upload = urllib.parse.urlparse(upload_url)
+    upload_host = (parsed_upload.hostname or "").lower()
+    if (
+        parsed_upload.scheme.lower() != "https"
+        or parsed_upload.username
+        or parsed_upload.password
+        or not (upload_host == "generativelanguage.googleapis.com" or upload_host.endswith(".googleapis.com"))
+    ):
+        raise ASRError("Gemini upload init returned an untrusted X-Goog-Upload-URL host.")
 
     upload_req = urllib.request.Request(
         upload_url,
@@ -1125,14 +1356,17 @@ def _gemini_upload_file(api_key: str, audio_path: Path, mime_type: str) -> tuple
     state = str(file_obj.get("state") or "")
     if not file_uri or not file_name:
         raise ASRError("Gemini file upload response missing file uri or name.")
+    if not _GEMINI_FILE_NAME_RE.fullmatch(file_name.lstrip("/")):
+        raise ASRError("Gemini file upload response returned an invalid file name.")
 
     # Poll briefly if the uploaded file is still processing.
     if state == "PROCESSING":
+        clean_poll_name = file_name.lstrip("/")
         poll_deadline = time.monotonic() + 120.0
         while state == "PROCESSING" and time.monotonic() < poll_deadline:
             time.sleep(2.0)
             poll_req = urllib.request.Request(
-                f"{GEMINI_API_BASE_URL.rstrip('/')}/v1beta/{file_name}",
+                f"{GEMINI_API_BASE_URL.rstrip('/')}/v1beta/{clean_poll_name}",
                 headers={"x-goog-api-key": api_key},
                 method="GET",
             )
@@ -1148,6 +1382,8 @@ def _gemini_delete_file(api_key: str, file_name: str) -> None:
     if not file_name:
         return
     clean_name = file_name.lstrip("/")
+    if not _GEMINI_FILE_NAME_RE.fullmatch(clean_name):
+        return
     del_url = f"{GEMINI_API_BASE_URL.rstrip('/')}/v1beta/{clean_name}"
     del_req = urllib.request.Request(
         del_url,
@@ -1155,7 +1391,7 @@ def _gemini_delete_file(api_key: str, file_name: str) -> None:
         method="DELETE",
     )
     try:
-        with urllib.request.urlopen(del_req, timeout=30.0):
+        with _open_url(del_req, timeout=30.0, loopback=False):
             pass
     except Exception as e:
         print(f"WARNING: Gemini remote file cleanup failed: {redact_secret(str(e), api_key)}", file=sys.stderr)
@@ -1252,8 +1488,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     secret = os.environ.get("LECTURE_NOTES_ASR_API_KEY", "").strip() or None
-    audio_path = Path(args.audio_file).expanduser()
-    output_path = Path(args.output_txt).expanduser()
+    audio_path = Path(args.audio_file).expanduser().resolve()
+    output_path = Path(args.output_txt).expanduser().resolve()
 
     if not audio_path.is_file():
         die(f"Audio not found: {audio_path}", code=1, secret=secret)
@@ -1266,8 +1502,7 @@ def main(argv: list[str] | None = None) -> int:
         text = dispatch(audio_path, model, locale, segments_out=segments_out).strip()
         if not text:
             text = "(no speech recognized)"
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_text(text + "\n", encoding="utf-8")
+        _write_private_text(output_path, text + "\n")
         if segments_out:
             _write_segments_sidecar(output_path, segments_out)
         print(text)

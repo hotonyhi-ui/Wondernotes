@@ -59,7 +59,10 @@ final class ObsidianMarkdownNotesTextView: TimestampAwareNotesTextView {
     }
 
     func currentActiveFormatState() -> ObsidianMarkdownEngine.ActiveFormatState {
-        ObsidianMarkdownEngine.activeFormatState(in: string, selectedRange: selectedRange())
+        if parsedDocumentTextSnapshot == string {
+            return ObsidianMarkdownEngine.activeFormatState(in: string, selectedRange: selectedRange(), document: parsedDocument)
+        }
+        return ObsidianMarkdownEngine.activeFormatState(in: string, selectedRange: selectedRange())
     }
 
     // MARK: - Toolbar Action API
@@ -211,6 +214,7 @@ final class ObsidianMarkdownNotesTextView: TimestampAwareNotesTextView {
         commentBlocks: [],
         inlineTokens: []
     )
+    private var parsedDocumentTextSnapshot: String?
     private var activeLineRanges: [NSRange] = []
     private var activeTokenRanges: [NSRange] = []
     private var collapsedCalloutBodyLines: Set<NSRange> = []
@@ -481,6 +485,7 @@ final class ObsidianMarkdownNotesTextView: TimestampAwareNotesTextView {
         }
 
         parsedDocument = doc
+        parsedDocumentTextSnapshot = currentText
         activeLineRanges = newActiveLines
         activeTokenRanges = newActiveTokens
         collapsedCalloutBodyLines = collapsedBodyLines
@@ -1721,9 +1726,15 @@ final class ObsidianMarkdownNotesTextView: TimestampAwareNotesTextView {
             if case let .link(_, _, labelRange, _, urlString) = token,
                NSLocationInRange(charIndex, labelRange),
                let url = URL(string: urlString),
-               let scheme = url.scheme?.lowercased(),
-               ["http", "https", "mailto", "obsidian"].contains(scheme) {
-                return url
+               let scheme = url.scheme?.lowercased() {
+                if scheme == "mailto" {
+                    return url
+                }
+                if (scheme == "http" || scheme == "https"),
+                   let host = url.host,
+                   !host.isEmpty {
+                    return url
+                }
             }
         }
         return nil
@@ -2106,6 +2117,8 @@ final class ObsidianMarkdownNotesTextView: TimestampAwareNotesTextView {
             return
         }
         let viewPoint = convert(event.locationInWindow, from: nil)
+        let hoveredLink = linkURLAt(viewPoint: viewPoint)
+        self.toolTip = hoveredLink?.absoluteString
         if !event.modifierFlags.contains(.command) {
             if checkboxTargets().contains(where: { $0.hitRect.contains(viewPoint) })
                 || calloutFoldTargets().contains(where: { target in target.hitRects.contains(where: { $0.contains(viewPoint) }) }) {

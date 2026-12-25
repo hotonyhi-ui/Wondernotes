@@ -581,7 +581,10 @@ enum MarkdownSummaryRenderer {
 
     private static func findClosingSingleAsterisk(in text: String, from start: String.Index) -> String.Index? {
         var cursor = start
-        while cursor < text.endIndex {
+        var scanned = 0
+        let maxScan = 512
+        while cursor < text.endIndex && scanned < maxScan {
+            scanned += 1
             let ch = text[cursor]
             if ch == "\\" {
                 let next = text.index(after: cursor)

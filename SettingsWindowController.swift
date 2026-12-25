@@ -1,5 +1,6 @@
 import AppKit
 import Carbon
+import CoreGraphics
 import Foundation
 
 // MARK: - Public API
@@ -92,7 +93,7 @@ enum SettingsSearchIndex {
             .init(section: .general, title: "Show Floating Mini-Pill on launch", subtitle: "Keep the compact recording pill visible when the app opens.", keywords: ["hud", "pill"]),
             .init(section: .general, title: "Silence detected notifications", subtitle: "Alert when playback audio stays silent during recording.", keywords: ["notify"]),
             .init(section: .general, title: "Note saved notifications", subtitle: "Confirm when a generated note is saved.", keywords: ["notify"]),
-            .init(section: .general, title: "Screen & System Audio Recording", subtitle: "Needed to capture system playback audio.", keywords: ["permission", "privacy", "tcc"]),
+            .init(section: .general, title: "Screen & System Audio Recording", subtitle: "Captures Mac playback audio only — never your screen or microphone.", keywords: ["permission", "privacy", "tcc", "audio", "recording", "allow", "setup"]),
             .init(section: .recording, title: "Default transcription language", subtitle: "Used when starting new recordings and generating notes.", keywords: ["locale", "cantonese", "english"]),
             .init(section: .recording, title: "Live transcript while recording", subtitle: "Periodically transcribe audio chunks into the live transcript pane.", keywords: ["captions", "live"]),
             .init(section: .recording, title: "Chunk interval", subtitle: "How often live caption segments are transcribed.", keywords: ["captions"]),
@@ -847,6 +848,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
     private var floatingPillSwitch: NSSwitch?
     private var notifySilenceSwitch: NSSwitch?
     private var notifyNoteSavedSwitch: NSSwitch?
+    private var screenPermissionBadge: SettingsBadgeView?
+    private var appActivationObserver: NSObjectProtocol?
+    var screenRecordingPermissionProvider: () -> Bool = { CGPreflightScreenCaptureAccess() }
     private var liveTranscriptSwitch: NSSwitch?
     private var silenceAlertSwitch: NSSwitch?
     private var showSummaryDefaultSwitch: NSSwitch?
@@ -948,6 +952,19 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         self.settings = settings
         self.actions = actions
         super.init(window: nil)
+        appActivationObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshScreenPermissionBadge()
+        }
+    }
+
+    deinit {
+        if let observer = appActivationObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
     }
 
     @available(*, unavailable)
@@ -989,6 +1006,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         } else {
             renderCurrentSection()
         }
+        refreshScreenPermissionBadge()
         if !hasCenteredOnce {
             window?.center()
             hasCenteredOnce = true
@@ -1279,6 +1297,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         floatingPillSwitch = nil
         notifySilenceSwitch = nil
         notifyNoteSavedSwitch = nil
+        screenPermissionBadge = nil
         liveTranscriptSwitch = nil
         silenceAlertSwitch = nil
         showSummaryDefaultSwitch = nil
@@ -1520,15 +1539,27 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         ])
 
         // Permissions card
+        let permissionBadge = SettingsBadgeView(
+            text: "",
+            background: .clear,
+            foreground: .labelColor
+        )
+        screenPermissionBadge = permissionBadge
+        refreshScreenPermissionBadge()
         let openSettingsBtn = makeActionButton(
             title: "Open System Settings",
             action: #selector(handleOpenScreenRecordingSettings)
         )
+        let permissionControls = NSStackView(views: [permissionBadge, openSettingsBtn])
+        permissionControls.orientation = .horizontal
+        permissionControls.alignment = .centerY
+        permissionControls.spacing = 8
+        permissionControls.translatesAutoresizingMaskIntoConstraints = false
         let permissionsCard = makeCard(rows: [
             makeRow(
                 title: "Screen & System Audio Recording",
-                subtitle: "Needed to capture system playback audio.",
-                control: openSettingsBtn
+                subtitle: "Captures Mac playback audio only — never your screen or microphone.",
+                control: permissionControls
             ),
         ])
 
@@ -4077,7 +4108,27 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         actions.onSettingsChanged()
     }
 
+    private func refreshScreenPermissionBadge() {
+        guard let badge = screenPermissionBadge else { return }
+        if screenRecordingPermissionProvider() {
+            badge.update(
+                text: "Allowed",
+                background: MainWindowTheme.stateSaved.withAlphaComponent(0.14),
+                foreground: MainWindowTheme.stateSaved,
+                border: MainWindowTheme.stateSaved.withAlphaComponent(0.32)
+            )
+        } else {
+            badge.update(
+                text: "Needs Permission",
+                background: MainWindowTheme.stateWarning.withAlphaComponent(0.14),
+                foreground: MainWindowTheme.stateWarning,
+                border: MainWindowTheme.stateWarning.withAlphaComponent(0.32)
+            )
+        }
+    }
+
     @objc private func handleOpenScreenRecordingSettings() {
+        _ = CGRequestScreenCaptureAccess()
         guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") else {
             return
         }
@@ -5003,14 +5054,26 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         actions.onSettingsChanged()
     }
 
-    private func persistCustomOpenAIFields() {
-        guard let views = cloudProviderRowViews[.customOpenAI] else { return }
+    @discardableResult
+    private func persistCustomOpenAIFields() -> Bool {
+        guard let views = cloudProviderRowViews[.customOpenAI] else { return true }
+        var valid = true
         if let baseField = views.baseURLField {
-            settings.customOpenAIBaseURL = baseField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let raw = baseField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if raw.isEmpty {
+                settings.customOpenAIBaseURL = ""
+            } else if KeychainHelper.validateCustomOpenAIBaseURL(raw) != nil {
+                settings.customOpenAIBaseURL = raw
+            } else {
+                valid = false
+                cloudTestMessages[.customOpenAI] = (false, "Use a valid https:// base URL (or http://localhost) without embedded credentials or query strings.")
+                updateCloudProviderRow(views, state: currentState)
+            }
         }
         if let modelField = views.modelIDField {
             settings.customOpenAIModelID = modelField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         }
+        return valid
     }
 
     @objc private func handleSaveCloudKeyClicked(_ sender: NSButton) {
@@ -5019,8 +5082,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
               let views = cloudProviderRowViews[provider] else {
             return
         }
-        if provider == .customOpenAI {
-            persistCustomOpenAIFields()
+        if provider == .customOpenAI && !persistCustomOpenAIFields() {
+            return
         }
         let key = views.keyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         if key.isEmpty {
@@ -5064,8 +5127,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
               let views = cloudProviderRowViews[provider] else {
             return
         }
-        if provider == .customOpenAI {
-            persistCustomOpenAIFields()
+        if provider == .customOpenAI && !persistCustomOpenAIFields() {
+            return
         }
         let pendingKey = views.keyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let baseURL = views.baseURLField?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? settings.customOpenAIBaseURL

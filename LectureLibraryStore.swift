@@ -278,15 +278,32 @@ final class LectureLibraryStore {
         scheduleDurationProbes(pendingDurationProbes)
     }
 
+    private func isRegularNonSymlinkFile(at url: URL) -> Bool {
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+              values.isSymbolicLink != true,
+              values.isRegularFile == true else {
+            return false
+        }
+        return true
+    }
+
     func url(forFileName fileName: String?) -> URL? {
         guard let trimmed = fileName?.trimmingCharacters(in: .whitespacesAndNewlines),
               !trimmed.isEmpty,
               !trimmed.contains("/"),
+              !trimmed.contains("\\"),
+              !trimmed.contains("\0"),
               trimmed != ".",
-              trimmed != ".." else {
+              trimmed != "..",
+              trimmed.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) }) else {
             return nil
         }
-        return recordingsDirectory.appendingPathComponent(trimmed)
+        let dirStandardized = recordingsDirectory.standardizedFileURL
+        let candidate = dirStandardized.appendingPathComponent(trimmed).standardizedFileURL
+        guard candidate.deletingLastPathComponent().path == dirStandardized.path else {
+            return nil
+        }
+        return candidate
     }
 
     @discardableResult
@@ -372,15 +389,22 @@ final class LectureLibraryStore {
         let resolvedDir = recordingsDirectory.resolvingSymlinksInPath().standardizedFileURL.path
 
         var candidateURLs: [URL] = []
-        for fileName in [
-            record.audioFileName,
-            record.notesFileName,
-            record.transcriptFileName,
-            record.summaryFileName,
-        ] {
-            if let fileURL = url(forFileName: fileName) {
-                candidateURLs.append(fileURL)
+        let allowedSlotChecks: [(String?, (String) -> Bool)] = [
+            (record.audioFileName, { $0.hasSuffix(".m4a") }),
+            (record.notesFileName, { $0.hasSuffix(".notes.txt") || $0.hasSuffix(".txt") }),
+            (record.transcriptFileName, { $0.hasSuffix(".txt") }),
+            (record.summaryFileName, { $0.hasSuffix(".md") }),
+        ]
+        for (fileName, isAllowedExtension) in allowedSlotChecks {
+            guard let fileURL = url(forFileName: fileName) else { continue }
+            let name = fileURL.lastPathComponent
+            let lowered = name.lowercased()
+            guard !name.hasPrefix("."),
+                  !RecordingsStorageHelper.excludedLibraryFileNames.contains(lowered),
+                  isAllowedExtension(lowered) else {
+                continue
             }
+            candidateURLs.append(fileURL)
         }
 
         let targetStem = resolvedStem(for: record)
@@ -399,6 +423,11 @@ final class LectureLibraryStore {
         var trashedPaths = Set<String>()
         var firstError: Error?
         for candidate in candidateURLs {
+            // Never follow symlinks when trashing; skip symlink entries instead of trashing their targets.
+            if let values = try? candidate.resourceValues(forKeys: [.isSymbolicLinkKey]),
+               values.isSymbolicLink == true {
+                continue
+            }
             let resolved = candidate.resolvingSymlinksInPath().standardizedFileURL
             // Guard against ever trashing anything outside recordingsDirectory (e.g., Obsidian vault notes).
             guard resolved.deletingLastPathComponent().path == resolvedDir else {
@@ -407,11 +436,11 @@ final class LectureLibraryStore {
             guard seenPaths.insert(resolved.path).inserted else {
                 continue
             }
-            guard fm.fileExists(atPath: resolved.path) else {
+            guard fm.fileExists(atPath: candidate.path) else {
                 continue
             }
             do {
-                try fm.trashItem(at: resolved, resultingItemURL: nil)
+                try fm.trashItem(at: candidate, resultingItemURL: nil)
                 trashedPaths.insert(resolved.path)
             } catch {
                 if firstError == nil {
@@ -563,7 +592,11 @@ final class LectureLibraryStore {
 
     private func save() {
         let fm = FileManager.default
-        try? fm.createDirectory(at: recordingsDirectory, withIntermediateDirectories: true)
+        try? fm.createDirectory(
+            at: recordingsDirectory,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
 
         let snapshot = LibrarySnapshot(
             version: Self.currentSchemaVersion,
@@ -578,10 +611,11 @@ final class LectureLibraryStore {
             return
         }
         try? data.write(to: libraryURL, options: .atomic)
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: libraryURL.path)
     }
 
     private func scanRecordingGroups() -> [String: StemGroup] {
-        let keys: [URLResourceKey] = [.isDirectoryKey, .creationDateKey, .contentModificationDateKey]
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .creationDateKey, .contentModificationDateKey]
         guard let urls = try? FileManager.default.contentsOfDirectory(
             at: recordingsDirectory,
             includingPropertiesForKeys: keys,
@@ -598,7 +632,7 @@ final class LectureLibraryStore {
                 continue
             }
             let values = try? fileURL.resourceValues(forKeys: Set(keys))
-            if values?.isDirectory == true {
+            if values?.isDirectory == true || values?.isSymbolicLink == true || values?.isRegularFile != true {
                 continue
             }
 
@@ -720,7 +754,15 @@ final class LectureLibraryStore {
 
     private func readText(forFileName fileName: String?) -> String {
         guard let fileURL = url(forFileName: fileName),
-              let content = try? String(contentsOf: fileURL, encoding: .utf8) else {
+              isRegularNonSymlinkFile(at: fileURL) else {
+            return ""
+        }
+        let maxTextBytes = 50 * 1024 * 1024
+        if let size = try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+           size > maxTextBytes {
+            return ""
+        }
+        guard let content = try? String(contentsOf: fileURL, encoding: .utf8) else {
             return ""
         }
         return content

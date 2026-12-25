@@ -98,12 +98,49 @@ enum LectureNotesPaths {
         projectRootURL.appendingPathComponent("templates", isDirectory: true)
     }
 
+    static var isBundledApp: Bool {
+        isRunningInAppBundle(
+            bundleURL: Bundle.main.bundleURL,
+            executableURL: Bundle.main.executableURL
+                ?? URL(fileURLWithPath: CommandLine.arguments[0])
+        )
+    }
+
+    static func isRunningInAppBundle(bundleURL: URL, executableURL: URL) -> Bool {
+        enclosingAppResources(from: bundleURL) != nil
+            || enclosingAppResources(from: executableURL) != nil
+    }
+
+    private static func isSafeSingleComponent(_ name: String) -> Bool {
+        guard !name.isEmpty,
+              name.trimmingCharacters(in: .whitespacesAndNewlines) == name,
+              name != ".",
+              name != "..",
+              !name.contains("/"),
+              !name.contains("\\"),
+              !name.contains("\0") else {
+            return false
+        }
+        return name.unicodeScalars.allSatisfy { !CharacterSet.controlCharacters.contains($0) }
+    }
+
+    private static func isContained(_ fileURL: URL, inside directoryURL: URL) -> Bool {
+        let dirResolved = directoryURL.resolvingSymlinksInPath().standardizedFileURL.path
+        let fileResolved = fileURL.resolvingSymlinksInPath().standardizedFileURL.path
+        let prefix = dirResolved.hasSuffix("/") ? dirResolved : dirResolved + "/"
+        return fileResolved.hasPrefix(prefix)
+    }
+
     static var catalogFileURL: URL {
+        let bundledCatalog = resourcesURL.appendingPathComponent("asr-catalog.json")
+        if isBundledApp, FileManager.default.fileExists(atPath: bundledCatalog.path) {
+            return bundledCatalog
+        }
         let projectCatalog = projectRootURL.appendingPathComponent("asr-catalog.json")
         if FileManager.default.fileExists(atPath: projectCatalog.path) {
             return projectCatalog
         }
-        return resourcesURL.appendingPathComponent("asr-catalog.json")
+        return bundledCatalog
     }
 
     static var customModelsFileURL: URL {
@@ -115,13 +152,38 @@ enum LectureNotesPaths {
     }
 
     static func helperPath(_ name: String) -> String {
+        resolveHelperPath(
+            name,
+            projectRootURL: projectRootURL,
+            resourcesURL: resourcesURL,
+            isBundledApp: isBundledApp
+        )
+    }
+
+    static func resolveHelperPath(
+        _ name: String,
+        projectRootURL: URL,
+        resourcesURL: URL,
+        isBundledApp: Bool
+    ) -> String {
+        guard isSafeSingleComponent(name) else {
+            return ""
+        }
+        let fm = FileManager.default
+        let bundled = resourcesURL.appendingPathComponent(name)
+        if isBundledApp {
+            if fm.fileExists(atPath: bundled.path), isContained(bundled, inside: resourcesURL) {
+                return bundled.path
+            }
+            return ""
+        }
         let projectHelper = projectRootURL.appendingPathComponent(name)
         if looksLikeCheckout(projectRootURL),
-           FileManager.default.fileExists(atPath: projectHelper.path) {
+           fm.fileExists(atPath: projectHelper.path),
+           isContained(projectHelper, inside: projectRootURL) {
             return projectHelper.path
         }
-        let bundled = resourcesURL.appendingPathComponent(name)
-        if FileManager.default.fileExists(atPath: bundled.path) {
+        if fm.fileExists(atPath: bundled.path), isContained(bundled, inside: resourcesURL) {
             return bundled.path
         }
         return projectHelper.path
@@ -133,12 +195,19 @@ enum LectureNotesPaths {
         bundleURL: URL,
         currentDirectoryURL: URL
     ) -> URL {
-        if let override = environment[rootEnvironmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines),
+        let bundled = isRunningInAppBundle(bundleURL: bundleURL, executableURL: executableURL)
+        #if WONDERNOTES_RELEASE
+        let allowOverride = !bundled
+        #else
+        let allowOverride = true
+        #endif
+        if allowOverride,
+           let override = environment[rootEnvironmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines),
            !override.isEmpty {
             return URL(fileURLWithPath: override, isDirectory: true).standardizedFileURL
         }
 
-        let starts = [bundleURL, executableURL, currentDirectoryURL]
+        let starts = bundled ? [bundleURL, executableURL] : [bundleURL, executableURL, currentDirectoryURL]
         for start in starts {
             if let found = walkUpForCheckout(from: start) {
                 return found
@@ -147,7 +216,11 @@ enum LectureNotesPaths {
 
         let support = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/Lecture Notes", isDirectory: true)
-        try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(
+            at: support,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
         return support.standardizedFileURL
     }
 

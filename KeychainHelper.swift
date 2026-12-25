@@ -38,7 +38,8 @@ enum KeychainHelper {
 
         let query = baseQuery(for: provider)
         let updateAttributes: [String: Any] = [
-            kSecValueData as String: data
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
         ]
 
         let updateStatus = SecItemUpdate(query as CFDictionary, updateAttributes as CFDictionary)
@@ -51,7 +52,7 @@ enum KeychainHelper {
 
         var addQuery = query
         addQuery[kSecValueData as String] = data
-        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
         if addStatus == errSecDuplicateItem {
             return SecItemUpdate(query as CFDictionary, updateAttributes as CFDictionary) == errSecSuccess
@@ -100,7 +101,11 @@ enum KeychainHelper {
     @discardableResult
     static func setGenericSecret(_ data: Data, service: String, account: String) -> Bool {
         let query = genericQuery(service: service, account: account)
-        let updateStatus = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        let updateAttributes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
+        let updateStatus = SecItemUpdate(query as CFDictionary, updateAttributes as CFDictionary)
         if updateStatus == errSecSuccess {
             return true
         }
@@ -109,10 +114,10 @@ enum KeychainHelper {
         }
         var addQuery = query
         addQuery[kSecValueData as String] = data
-        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
         if addStatus == errSecDuplicateItem {
-            return SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary) == errSecSuccess
+            return SecItemUpdate(query as CFDictionary, updateAttributes as CFDictionary) == errSecSuccess
         }
         return addStatus == errSecSuccess
     }
@@ -138,7 +143,20 @@ enum KeychainHelper {
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
+            kSecAttrSynchronizable as String: kCFBooleanFalse as Any,
         ]
+    }
+
+    private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            completionHandler: @escaping (URLRequest?) -> Void
+        ) {
+            completionHandler(nil)
+        }
     }
 
     static func testConnection(
@@ -165,7 +183,7 @@ enum KeychainHelper {
             endpointURL = URL(string: "https://generativelanguage.googleapis.com/v1beta/models")!
         case .customOpenAI:
             guard let resolved = resolveCustomModelsURL(from: customBaseURL) else {
-                return (false, "Enter a valid http(s) base URL for Custom OpenAI-Compatible.")
+                return (false, "Enter a valid https:// base URL (or http://localhost for local servers).")
             }
             endpointURL = resolved
         }
@@ -191,7 +209,10 @@ enum KeychainHelper {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 8.0
         config.timeoutIntervalForResource = 8.0
-        let session = URLSession(configuration: config)
+        config.httpShouldSetCookies = false
+        config.urlCache = nil
+        let delegate = NoRedirectDelegate()
+        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
 
         do {
@@ -228,13 +249,43 @@ enum KeychainHelper {
         [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: provider.accountKey
+            kSecAttrAccount as String: provider.accountKey,
+            kSecAttrSynchronizable as String: kCFBooleanFalse as Any,
         ]
     }
 
-    private static func resolveCustomModelsURL(from rawBaseURL: String) -> URL? {
+    static func validateCustomOpenAIBaseURL(_ rawBaseURL: String) -> URL? {
         var trimmed = rawBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
+        while trimmed.hasSuffix("/") {
+            trimmed.removeLast()
+        }
+        guard let components = URLComponents(string: trimmed),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              components.user == nil,
+              components.password == nil,
+              components.query == nil,
+              components.fragment == nil,
+              let rawHost = components.host?.lowercased(),
+              !rawHost.isEmpty else {
+            return nil
+        }
+        let host = rawHost.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        // Reject link-local / cloud metadata addresses.
+        if host.hasPrefix("169.254.") || host.hasPrefix("fe80:") {
+            return nil
+        }
+        let isLoopback = host == "localhost" || host == "127.0.0.1" || host == "::1"
+        if scheme == "http" && !isLoopback {
+            return nil
+        }
+        return components.url
+    }
+
+    private static func resolveCustomModelsURL(from rawBaseURL: String) -> URL? {
+        guard let baseURL = validateCustomOpenAIBaseURL(rawBaseURL) else { return nil }
+        var trimmed = baseURL.absoluteString
         while trimmed.hasSuffix("/") {
             trimmed.removeLast()
         }
@@ -249,15 +300,7 @@ enum KeychainHelper {
             fullString = trimmed + "/v1/models"
         }
 
-        guard let components = URLComponents(string: fullString),
-              let scheme = components.scheme?.lowercased(),
-              scheme == "http" || scheme == "https",
-              let host = components.host,
-              !host.isEmpty,
-              let url = components.url else {
-            return nil
-        }
-        return url
+        return URL(string: fullString)
     }
 
     private static func parseModelIDs(from data: Data) -> Set<String>? {
