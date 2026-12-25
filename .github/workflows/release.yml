@@ -177,9 +177,11 @@ jobs:
 
           ---
 
-          **For advanced users:** Public macOS `arm64` builds are ad-hoc signed with Hardened Runtime (not notarized). Verify `SHA256SUMS` and build provenance (`gh attestation verify Wondernotes-${VERSION}-macos-arm64.dmg --repo hotonyhi-ui/Wondernotes`) before opening. Terminal alternative after verifying: `xattr -dr com.apple.quarantine "/Applications/Wondernotes.app"`. External `llama-server` binaries and extra model weights are downloaded separately.
+          **For advanced users:** Public macOS `arm64` builds are ad-hoc signed with Hardened Runtime (not notarized). Verify `SHA256SUMS` and build provenance (`gh attestation verify Wondernotes-__VERSION__-macos-arm64.dmg --repo hotonyhi-ui/Wondernotes`) before opening. Terminal alternative after verifying: `xattr -dr com.apple.quarantine "/Applications/Wondernotes.app"`. External `llama-server` binaries and extra model weights are downloaded separately.
           EOF
+          sed -i "s/__VERSION__/${VERSION}/g" "$NOTES_FILE"
           gh release create "${GITHUB_REF_NAME}" \
+            --repo "${GITHUB_REPOSITORY}" \
             "dist/${DMG_NAME}" \
             "dist/${ZIP_NAME}" \
             dist/SHA256SUMS \
