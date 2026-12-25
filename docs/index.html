@@ -4,8 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#ffffff">
-  <title>Wondernotes: Local-first lecture notes for macOS</title>
-  <meta name="description" content="Record Mac playback audio with your microphone off, transcribe locally in English, Mandarin, or Cantonese, and save on-device summaries as Markdown or in your Obsidian vault.">
+  <title>Wondernotes: Free, open-source lecture notes for macOS</title>
+  <meta name="description" content="Free and open-source macOS app under the MIT License. Record Mac playback audio with your microphone off, transcribe locally in English, Mandarin, or Cantonese, and save on-device summaries to Markdown or Obsidian.">
   <link rel="icon" href="assets/favicon.png" type="image/png">
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -44,7 +44,7 @@
           </h1>
 
           <p class="hero-subhead">
-            Record Mac playback audio with a live local transcript in English, Mandarin, or Cantonese, then save on-device summaries as Markdown in your folder or Obsidian vault.
+            Record Mac playback audio with a live local transcript in English, Mandarin, or Cantonese, then save on-device summaries as Markdown in your folder or Obsidian vault. Completely free and open source under the MIT License, with no subscriptions and no paywalls.
           </p>
 
           <div class="hero-actions">
@@ -55,342 +55,232 @@
               <span>Download for macOS</span>
             </a>
             <a class="btn btn-secondary" href="https://github.com/hotonyhi-ui/Wondernotes" target="_blank" rel="noopener noreferrer">
-              <span>View on GitHub</span>
+              <span>View source on GitHub</span>
             </a>
           </div>
 
-          <p class="hero-meta">Apple Silicon, macOS&nbsp;26.0 or later, MIT License</p>
+          <p class="hero-meta">Free forever, MIT open source, Apple Silicon, macOS&nbsp;26.0 or later</p>
         </div>
       </div>
     </section>
 
-    <!-- 2. Showcase slide (the interactive native-macOS centerpiece) -->
+    <!-- 2. Showcase slide (real Wondernotes macOS screenshots) -->
     <section class="slide slide-showcase" id="showcase" aria-labelledby="showcase-title">
-      <div class="container showcase-grid">
-        <div class="showcase-copy">
+      <div class="container">
+        <div class="showcase-header">
           <h2 class="section-title" id="showcase-title">
             Effortless notes, enhanced on your Mac.
           </h2>
           <p class="section-lead">
-            Take brief notes while a lecture plays. Wondernotes pairs your scratchpad with a live local transcript and shapes both into structured Markdown.
+            Write in a native macOS Markdown editor while your lecture plays. Wondernotes pairs your notes with a live local transcript and shapes both into on-device summaries.
           </p>
-
-          <ul class="value-list">
-            <li class="value-item">
-              <span class="value-marker" aria-hidden="true">
-                <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
-                  <path d="M3.5 8.25L6.5 11.25L12.5 4.75" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
-                </svg>
-              </span>
-              <div>
-                <strong>Playback audio only, microphone off</strong>
-                <span>Captures system playback through ScreenCaptureKit so room noise and keyboard typing never enter your transcript.</span>
-              </div>
-            </li>
-            <li class="value-item">
-              <span class="value-marker" aria-hidden="true">
-                <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
-                  <path d="M3.5 8.25L6.5 11.25L12.5 4.75" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
-                </svg>
-              </span>
-              <div>
-                <strong>Local transcription and on-device summaries</strong>
-                <span>Speech recognition runs on your Mac, and Apple Foundation Models turn lectures into structured notes without leaving your device.</span>
-              </div>
-            </li>
-            <li class="value-item">
-              <span class="value-marker" aria-hidden="true">
-                <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
-                  <path d="M3.5 8.25L6.5 11.25L12.5 4.75" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
-                </svg>
-              </span>
-              <div>
-                <strong>Plain Markdown in your folder or Obsidian vault</strong>
-                <span>Lectures save as portable <code>.md</code> files you own, ready for full-text search, editing, or export.</span>
-              </div>
-            </li>
-          </ul>
         </div>
 
-        <!-- Interactive Wondernotes native macOS window mockup -->
+        <ul class="value-row">
+          <li class="value-item">
+            <span class="value-marker" aria-hidden="true">
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
+                <path d="M3.5 8.25L6.5 11.25L12.5 4.75" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </span>
+            <div>
+              <strong>Playback audio only, microphone off</strong>
+              <span>Captures system playback through ScreenCaptureKit so room noise and keyboard typing stay out.</span>
+            </div>
+          </li>
+          <li class="value-item">
+            <span class="value-marker" aria-hidden="true">
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
+                <path d="M3.5 8.25L6.5 11.25L12.5 4.75" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </span>
+            <div>
+              <strong>Local transcription and on-device summaries</strong>
+              <span>Speech recognition runs locally on Apple Silicon, and Apple Foundation Models summarize without leaving your Mac.</span>
+            </div>
+          </li>
+          <li class="value-item">
+            <span class="value-marker" aria-hidden="true">
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
+                <path d="M3.5 8.25L6.5 11.25L12.5 4.75" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </span>
+            <div>
+              <strong>Plain Markdown in your folder or Obsidian vault</strong>
+              <span>Every lecture saves as a portable <code>.md</code> file you own forever, with one-click Obsidian, PDF, and Word export.</span>
+            </div>
+          </li>
+        </ul>
+
+        <!-- Interactive real-screenshot showcase stage -->
         <div class="showcase-stage">
-          <div class="mac-window" aria-label="Interactive Wondernotes app preview">
-            <div class="mac-toolbar">
-              <div class="traffic-lights" aria-hidden="true">
-                <span class="dot-close"></span>
-                <span class="dot-min"></span>
-                <span class="dot-max"></span>
-              </div>
-              <div class="mac-toolbar-title">Wondernotes</div>
-              <div class="mac-rec-capsule">
-                <span class="rec-dot rec-dot-pulse" aria-hidden="true"></span>
-                <span class="mono-time">14:28</span>
-                <span class="rec-source">System audio</span>
-              </div>
+          <div class="showcase-controls">
+            <div class="segmented-control showcase-tabs" role="tablist" aria-label="Wondernotes workspace views">
+              <button
+                type="button"
+                class="seg-tab is-active"
+                id="tab-notes-transcript"
+                role="tab"
+                aria-selected="true"
+                aria-controls="panel-notes-transcript"
+                tabindex="0"
+              >
+                Notes + Transcript
+              </button>
+              <button
+                type="button"
+                class="seg-tab"
+                id="tab-summary"
+                role="tab"
+                aria-selected="false"
+                aria-controls="panel-summary"
+                tabindex="-1"
+              >
+                On-Device Summary
+              </button>
+              <button
+                type="button"
+                class="seg-tab"
+                id="tab-workspace"
+                role="tab"
+                aria-selected="false"
+                aria-controls="panel-workspace"
+                tabindex="-1"
+              >
+                Full Workspace
+              </button>
+              <button
+                type="button"
+                class="seg-tab"
+                id="tab-mini-pill"
+                role="tab"
+                aria-selected="false"
+                aria-controls="panel-mini-pill"
+                tabindex="-1"
+              >
+                Floating Mini-Pill
+              </button>
+            </div>
+          </div>
+
+          <div class="showcase-panels">
+            <!-- Panel 1: Notes + Transcript (default) -->
+            <div
+              class="showcase-panel is-active"
+              id="panel-notes-transcript"
+              role="tabpanel"
+              aria-labelledby="tab-notes-transcript"
+            >
+              <figure class="shot-figure">
+                <div class="shot-frame shot-frame-hero">
+                  <img
+                    src="assets/screenshot-main.png"
+                    alt="Wondernotes main macOS window showing the Spaces sidebar, Markdown notes editor for BIO 101: Cardiac Cycle with formatting toolbar and Start recording System audio pill, and the live Transcript drawer on the right."
+                    width="1600"
+                    height="925"
+                    fetchpriority="high"
+                  >
+                </div>
+                <figcaption class="shot-caption">
+                  Markdown editor with formatting bar, the floating Start recording (System audio) capture pill, and the live local transcript drawer.
+                </figcaption>
+              </figure>
             </div>
 
-            <div class="mac-body">
-              <aside class="mac-sidebar" aria-hidden="true">
-                <div class="sidebar-section-label">Lecture Notes</div>
-                <div class="sidebar-item is-active">
-                  <span class="sidebar-item-title">BIO 101: Cardiac Cycle</span>
-                  <span class="sidebar-item-meta">Recording, 14 min</span>
-                </div>
-                <div class="sidebar-item">
-                  <span class="sidebar-item-title">CHEM 201: Enzyme Kinetics</span>
-                  <span class="sidebar-item-meta">Yesterday, 52 min</span>
-                </div>
-                <div class="sidebar-item">
-                  <span class="sidebar-item-title">PSYC 105: Synaptic Plasticity</span>
-                  <span class="sidebar-item-meta">Monday, 48 min</span>
-                </div>
-                <div class="sidebar-vault">
-                  <span class="forest-dot"></span>
-                  <span>Obsidian vault</span>
-                </div>
-              </aside>
-
-              <div class="mac-editor">
-                <div class="note-header">
-                  <div class="note-title-row">
-                    <h3 class="note-title">BIO 101: Cardiac Cycle</h3>
-                    <span class="mic-off-pill">Mic off</span>
-                  </div>
-                  <div class="note-meta">
-                    <span>English (Granite Speech), saved to Lecture Notes</span>
-                  </div>
-
-                  <!-- Segmented view toggle -->
-                  <div class="segmented-control" role="tablist" aria-label="Note view mode">
-                    <button
-                      type="button"
-                      class="seg-tab is-active"
-                      id="tab-live"
-                      role="tab"
-                      aria-selected="true"
-                      aria-controls="panel-live"
-                      tabindex="0"
-                    >
-                      Live Transcript + Scratchpad
-                    </button>
-                    <button
-                      type="button"
-                      class="seg-tab"
-                      id="tab-summary"
-                      role="tab"
-                      aria-selected="false"
-                      aria-controls="panel-summary"
-                      tabindex="-1"
-                    >
-                      On-Device Summary
-                    </button>
-                  </div>
-                </div>
-
-                <div class="note-panels">
-                  <!-- Panel 1: Live Transcript + Scratchpad (default) -->
-                  <div
-                    class="note-panel is-active"
-                    id="panel-live"
-                    role="tabpanel"
-                    aria-labelledby="tab-live"
+            <!-- Panel 2: On-Device Summary -->
+            <div
+              class="showcase-panel"
+              id="panel-summary"
+              role="tabpanel"
+              aria-labelledby="tab-summary"
+              hidden
+            >
+              <figure class="shot-figure">
+                <div class="shot-frame shot-frame-hero">
+                  <img
+                    src="assets/screenshot-summary.png"
+                    alt="Wondernotes macOS window displaying the Spaces sidebar, BIO 101: Cardiac Cycle Markdown notes, and the On-Device Summary inspector on the right with Copy MD, Open note, PDF, Word, Finder, and Obsidian buttons."
+                    width="1600"
+                    height="980"
+                    loading="lazy"
                   >
-                    <div class="transcript-block">
-                      <div class="panel-subheading">
-                        <span>Live transcript</span>
-                        <span class="live-badge">
-                          <span class="rec-dot" aria-hidden="true"></span>
-                          Listening
-                        </span>
-                      </div>
+                </div>
+                <figcaption class="shot-caption">
+                  On-device Apple Foundation Models summary inspector with one-click Copy MD, Open note, PDF, Word, Finder, and Obsidian export actions.
+                </figcaption>
+              </figure>
+            </div>
 
-                      <div class="transcript-lines">
-                        <div class="transcript-line">
-                          <span class="mono-time">14:02</span>
-                          <p>As ventricular pressure rises above atrial pressure, the mitral and tricuspid valves snap shut. That first heart sound, S1, marks the start of isovolumetric contraction.</p>
-                        </div>
-                        <div class="transcript-line">
-                          <span class="mono-time">14:15</span>
-                          <p>Notice that ventricular volume does not change yet. The semilunar valves stay closed until left ventricular pressure exceeds roughly 80&nbsp;mmHg in the aorta.</p>
-                        </div>
-                        <div class="transcript-line">
-                          <span class="mono-time">14:24</span>
-                          <p>Once the aortic valve opens, rapid ejection delivers a stroke volume near 70&nbsp;mL at rest, leaving an end-systolic volume around 50&nbsp;mL.</p>
-                        </div>
-                        <div class="transcript-line is-streaming">
-                          <span class="mono-time">14:28</span>
-                          <p>When ventricular pressure drops below aortic pressure, the aortic valve closes, producing S2 and the dicrotic notch…<span class="typing-caret" aria-hidden="true"></span></p>
-                        </div>
-                      </div>
-                    </div>
+            <!-- Panel 3: Full Workspace -->
+            <div
+              class="showcase-panel"
+              id="panel-workspace"
+              role="tabpanel"
+              aria-labelledby="tab-workspace"
+              hidden
+            >
+              <figure class="shot-figure">
+                <div class="shot-frame shot-frame-hero">
+                  <img
+                    src="assets/screenshot-workspace.png"
+                    alt="Full four-pane Wondernotes workspace on macOS showing the Spaces sidebar, Markdown notes editor, Transcript drawer, and On-Device Summary inspector side by side."
+                    width="1600"
+                    height="805"
+                    loading="lazy"
+                  >
+                </div>
+                <figcaption class="shot-caption">
+                  All four panes side by side: Spaces sidebar, Markdown notes editor, timestamped transcript drawer, and On-Device Summary inspector.
+                </figcaption>
+              </figure>
+            </div>
 
-                    <div class="scratchpad-box">
-                      <div class="panel-subheading">
-                        <span>Scratchpad</span>
-                        <span class="scratchpad-hint">Merged into summary</span>
-                      </div>
-                      <ul class="scratchpad-notes">
-                        <li>S1 = AV valves close (start of systole); S2 = semilunar valves close</li>
-                        <li>Review Wiggers diagram: c-wave on JVP during isovolumetric contraction</li>
-                        <li>Confirm ejection fraction formula: EF = SV / EDV (~58%)</li>
-                      </ul>
+            <!-- Panel 4: Floating Mini-Pill -->
+            <div
+              class="showcase-panel"
+              id="panel-mini-pill"
+              role="tabpanel"
+              aria-labelledby="tab-mini-pill"
+              hidden
+            >
+              <figure class="shot-figure">
+                <div class="pill-stage">
+                  <div class="pill-stage-left">
+                    <div class="pill-compact-wrap">
+                      <img
+                        class="pill-compact-img"
+                        src="assets/screenshot-pill-compact.png"
+                        alt="Wondernotes compact floating mini-pill bar on macOS showing Ready status with record, stop, expand, collapse, and close controls."
+                        width="696"
+                        height="176"
+                        loading="lazy"
+                      >
                     </div>
+                    <p class="pill-stage-lead">
+                      Compact bar for one-click recording above any slide deck or video.
+                    </p>
+                    <ul class="pill-notes">
+                      <li>Press <kbd>&#8963;&#8997;N</kbd> anywhere to show or hide the always-on-top mini-pill.</li>
+                      <li>Expand to switch between <strong>Split</strong>, <strong>Live</strong>, and <strong>Notes</strong> views while recording.</li>
+                      <li>Notes auto-save straight into the active lecture, with <kbd>&#8984;T</kbd> to insert a timestamp.</li>
+                    </ul>
                   </div>
 
-                  <!-- Panel 2: On-Device Summary -->
-                  <div
-                    class="note-panel"
-                    id="panel-summary"
-                    role="tabpanel"
-                    aria-labelledby="tab-summary"
-                    hidden
-                  >
-                    <div class="template-bar" role="tablist" aria-label="Summary templates">
-                      <button
-                        type="button"
-                        class="tpl-tab is-active"
-                        id="tpl-btn-concise"
-                        role="tab"
-                        aria-selected="true"
-                        aria-controls="tpl-panel-concise"
-                        tabindex="0"
-                      >
-                        Concise Summary
-                      </button>
-                      <button
-                        type="button"
-                        class="tpl-tab"
-                        id="tpl-btn-study"
-                        role="tab"
-                        aria-selected="false"
-                        aria-controls="tpl-panel-study"
-                        tabindex="-1"
-                      >
-                        Study Guide
-                      </button>
-                      <button
-                        type="button"
-                        class="tpl-tab"
-                        id="tpl-btn-qa"
-                        role="tab"
-                        aria-selected="false"
-                        aria-controls="tpl-panel-qa"
-                        tabindex="-1"
-                      >
-                        Exam Q&amp;A
-                      </button>
-                      <button
-                        type="button"
-                        class="tpl-tab"
-                        id="tpl-btn-clinical"
-                        role="tab"
-                        aria-selected="false"
-                        aria-controls="tpl-panel-clinical"
-                        tabindex="-1"
-                      >
-                        Clinical Case
-                      </button>
-                    </div>
-
-                    <div class="template-panels">
-                      <!-- Concise Summary -->
-                      <div
-                        class="tpl-panel is-active"
-                        id="tpl-panel-concise"
-                        role="tabpanel"
-                        aria-labelledby="tpl-btn-concise"
-                      >
-                        <h4 class="summary-heading">Core phases of left ventricular systole</h4>
-                        <ul class="summary-list">
-                          <li><strong>Isovolumetric contraction:</strong> Starts at <strong>S1</strong> (mitral and tricuspid closure). Ventricular pressure climbs toward 80&nbsp;mmHg while all four valves stay shut.</li>
-                          <li><strong>Ventricular ejection:</strong> The aortic valve opens once LV pressure exceeds aortic diastolic pressure, ejecting ~70&nbsp;mL stroke volume (ESV ~50&nbsp;mL, EF ~58%).</li>
-                          <li><strong>Isovolumetric relaxation:</strong> Pressure falls below aortic pressure; aortic closure produces <strong>S2</strong> and the dicrotic notch.</li>
-                        </ul>
-                        <div class="summary-callout">
-                          <strong>From scratchpad:</strong> Check Wiggers diagram alignment for the JVP c-wave during isovolumetric contraction.
-                        </div>
-                      </div>
-
-                      <!-- Study Guide -->
-                      <div
-                        class="tpl-panel"
-                        id="tpl-panel-study"
-                        role="tabpanel"
-                        aria-labelledby="tpl-btn-study"
-                        hidden
-                      >
-                        <h4 class="summary-heading">Key pressures, volumes, and heart sounds</h4>
-                        <div class="study-grid">
-                          <div class="study-stat">
-                            <span class="study-label">Aortic opening</span>
-                            <strong>~80&nbsp;mmHg</strong>
-                          </div>
-                          <div class="study-stat">
-                            <span class="study-label">Stroke volume</span>
-                            <strong>~70&nbsp;mL</strong>
-                          </div>
-                          <div class="study-stat">
-                            <span class="study-label">End-systolic volume</span>
-                            <strong>~50&nbsp;mL</strong>
-                          </div>
-                          <div class="study-stat">
-                            <span class="study-label">Resting EF</span>
-                            <strong>~58% (SV/EDV)</strong>
-                          </div>
-                        </div>
-                        <ul class="summary-list">
-                          <li><strong>S1 to S2 interval:</strong> Mechanical systole, beginning with AV closure and ending with semilunar closure.</li>
-                          <li><strong>JVP c-wave:</strong> Upward bulge of the closed tricuspid valve into the right atrium during isovolumetric contraction.</li>
-                          <li><strong>Dicrotic notch (incisura):</strong> Brief pressure rebound as blood recoils against the closed aortic valve.</li>
-                        </ul>
-                      </div>
-
-                      <!-- Exam Q&A -->
-                      <div
-                        class="tpl-panel"
-                        id="tpl-panel-qa"
-                        role="tabpanel"
-                        aria-labelledby="tpl-btn-qa"
-                        hidden
-                      >
-                        <h4 class="summary-heading">High-yield practice questions</h4>
-                        <dl class="qa-list">
-                          <dt>Q1. Which valve event immediately initiates isovolumetric contraction?</dt>
-                          <dd>Closure of the mitral and tricuspid (AV) valves when ventricular pressure rises above atrial pressure, heard as S1.</dd>
-                          <dt>Q2. Why does ventricular volume stay constant before aortic pressure reaches 80&nbsp;mmHg?</dt>
-                          <dd>Both AV and semilunar valves remain closed until left ventricular pressure exceeds aortic diastolic pressure.</dd>
-                          <dt>Q3. What produces the dicrotic notch on the aortic pressure tracing?</dt>
-                          <dd>Brief backward blood flow closing the aortic valve at the start of diastole, corresponding to S2.</dd>
-                        </dl>
-                      </div>
-
-                      <!-- Clinical Case -->
-                      <div
-                        class="tpl-panel"
-                        id="tpl-panel-clinical"
-                        role="tabpanel"
-                        aria-labelledby="tpl-btn-clinical"
-                        hidden
-                      >
-                        <h4 class="summary-heading">Applied vignette: calcific aortic stenosis</h4>
-                        <p class="clinical-stem">
-                          A 72-year-old patient presents with exertional syncope and a crescendo-decrescendo systolic murmur radiating to the carotids.
-                        </p>
-                        <ul class="summary-list">
-                          <li><strong>Hemodynamic link:</strong> A narrowed aortic orifice increases afterload, requiring higher LV pressure during ejection and prolonging systole.</li>
-                          <li><strong>Heart sound finding:</strong> A softened, delayed A2 component of <strong>S2</strong> with paradoxical splitting.</li>
-                          <li><strong>Volume impact:</strong> Concentric hypertrophy preserves resting EF early on, while stroke volume drops during exertion.</li>
-                        </ul>
-                      </div>
-                    </div>
-
-                    <div class="summary-footer">
-                      <span class="forest-dot" aria-hidden="true"></span>
-                      <span>Generated on-device with Apple Foundation Models</span>
-                    </div>
+                  <div class="pill-stage-right">
+                    <img
+                      class="pill-expanded-img"
+                      src="assets/screenshot-pill.png"
+                      alt="Wondernotes expanded floating mini-pill scratchpad in Notes mode displaying Cardiac Cycle Key Points, Split Live Notes switcher, and Auto-saved timestamp indicator."
+                      width="952"
+                      height="1052"
+                      loading="lazy"
+                    >
                   </div>
                 </div>
-              </div>
+                <figcaption class="shot-caption">
+                  Liquid Glass floating mini-pill in compact bar and expanded Notes modes, keeping controls and quick notes accessible above slides or video.
+                </figcaption>
+              </figure>
             </div>
           </div>
         </div>
@@ -416,37 +306,24 @@
               </div>
               <h3 class="step-heading">Record Mac system playback while your microphone stays off.</h3>
               <p class="step-body">
-                Wondernotes captures playback audio through ScreenCaptureKit without activating your microphone. Control sessions from the main window, the menu bar, or the floating mini-pill.
+                Start recording Mac playback audio via ScreenCaptureKit from the main window’s System audio pill, the menu bar, or the floating mini-pill while your microphone stays off.
               </p>
 
-              <!-- Mobile-only inline visual -->
-              <div class="mobile-step-visual" aria-hidden="true">
-                <div class="story-card visual-capture">
-                  <div class="menubar-mock">
-                    <span class="mb-dot"></span>
-                    <span class="mb-title">Wondernotes</span>
-                    <span class="mb-time">14:28</span>
-                  </div>
-                  <div class="floating-pill-card">
-                    <div class="fp-top">
-                      <span class="rec-dot rec-dot-pulse"></span>
-                      <span class="fp-status">Recording playback</span>
-                      <span class="mono-time">00:14:28</span>
-                    </div>
-                    <div class="fp-wave">
-                      <span></span><span></span><span></span><span class="wave-accent"></span><span></span><span></span><span></span><span></span><span></span>
-                    </div>
-                    <div class="fp-controls">
-                      <span class="pill-chip chip-forest">ScreenCaptureKit</span>
-                      <span class="pill-chip">Mic off</span>
-                      <span class="pill-btn-group">
-                        <span class="mini-ctrl">Pause</span>
-                        <span class="mini-ctrl mini-ctrl-stop">Stop</span>
-                      </span>
-                    </div>
-                  </div>
+              <!-- Mobile-only inline real screenshot -->
+              <figure class="mobile-step-visual">
+                <div class="shot-frame shot-frame-story">
+                  <img
+                    src="assets/screenshot-main.png"
+                    alt="Wondernotes main window with the floating Start recording System audio control bar at the bottom."
+                    width="1600"
+                    height="925"
+                    loading="lazy"
+                  >
                 </div>
-              </div>
+                <figcaption class="shot-caption">
+                  Start recording System audio from the main window, menu bar, or floating mini-pill with your mic off.
+                </figcaption>
+              </figure>
             </article>
 
             <!-- Step 02 -->
@@ -457,36 +334,24 @@
               </div>
               <h3 class="step-heading">Read the live transcript while jotting quick thoughts.</h3>
               <p class="step-body">
-                Transcribe live in English, Mandarin (Traditional), Cantonese, or multilingual auto-detect, with global pause/resume hotkeys and a floating scratchpad that stays out of your way.
+                Transcribe live in English, Mandarin (Traditional), Cantonese, or multilingual auto-detect alongside your Markdown notes, with global pause/resume hotkeys and a floating scratchpad.
               </p>
 
-              <!-- Mobile-only inline visual -->
-              <div class="mobile-step-visual" aria-hidden="true">
-                <div class="story-card visual-live">
-                  <div class="vl-toolbar">
-                    <span class="pill-chip chip-forest">Auto: EN / 粵 / 繁中</span>
-                    <span class="hotkey-badge">&#8997;&#8984;P Pause</span>
-                  </div>
-                  <div class="vl-transcript">
-                    <div class="vl-line">
-                      <span class="mono-time">14:02</span>
-                      <span>Mitral and tricuspid valves snap shut at S1…</span>
-                    </div>
-                    <div class="vl-line">
-                      <span class="mono-time">14:15</span>
-                      <span>Left ventricular pressure crosses 80&nbsp;mmHg…</span>
-                    </div>
-                    <div class="vl-line is-fresh">
-                      <span class="mono-time">14:24</span>
-                      <span>Rapid ejection delivers ~70&nbsp;mL stroke volume.</span>
-                    </div>
-                  </div>
-                  <div class="vl-scratchpad">
-                    <div class="vl-scratch-title">Floating scratchpad</div>
-                    <p>Compare Wiggers diagram pressure curves before Friday’s quiz</p>
-                  </div>
+              <!-- Mobile-only inline real screenshot -->
+              <figure class="mobile-step-visual">
+                <div class="shot-frame shot-frame-story">
+                  <img
+                    src="assets/screenshot-workspace.png"
+                    alt="Wondernotes workspace showing Markdown notes beside the live timestamped transcript drawer."
+                    width="1600"
+                    height="805"
+                    loading="lazy"
+                  >
                 </div>
-              </div>
+                <figcaption class="shot-caption">
+                  Follow timestamped English, Mandarin, or Cantonese transcripts next to your notes with global pause/resume hotkeys.
+                </figcaption>
+              </figure>
             </article>
 
             <!-- Step 03 -->
@@ -497,31 +362,24 @@
               </div>
               <h3 class="step-heading">Summarize on-device and write plain Markdown files.</h3>
               <p class="step-body">
-                Generate on-device summaries with Apple Foundation Models and built-in templates. Save straight to <code>~/Documents/Lecture Notes</code> or an Obsidian vault, or export to PDF and Word (<code>.docx</code>).
+                Generate on-device summaries with Apple Foundation Models and built-in templates. Save straight to <code>~/Documents/Lecture Notes</code> or an Obsidian vault, or export directly to PDF and Word (<code>.docx</code>).
               </p>
 
-              <!-- Mobile-only inline visual -->
-              <div class="mobile-step-visual" aria-hidden="true">
-                <div class="story-card visual-export">
-                  <div class="ve-path">
-                    <span class="forest-dot"></span>
-                    <code>~/Documents/Lecture Notes/BIO 101.md</code>
-                  </div>
-                  <div class="ve-doc">
-                    <div class="ve-md-h1"># BIO 101: Cardiac Cycle</div>
-                    <div class="ve-md-h2">## Study Guide</div>
-                    <div class="ve-md-line">- **Isovolumetric contraction:** AV valves close (S1)</div>
-                    <div class="ve-md-line">- **Ejection:** LV &gt; 80 mmHg, SV ~70 mL</div>
-                    <div class="ve-md-line">- **Relaxation:** Semilunar close (S2), dicrotic notch</div>
-                  </div>
-                  <div class="ve-chips">
-                    <span class="pill-chip chip-forest">Obsidian vault</span>
-                    <span class="pill-chip">Markdown .md</span>
-                    <span class="pill-chip">PDF</span>
-                    <span class="pill-chip">Word .docx</span>
-                  </div>
+              <!-- Mobile-only inline real screenshot -->
+              <figure class="mobile-step-visual">
+                <div class="shot-frame shot-frame-story">
+                  <img
+                    src="assets/screenshot-summary.png"
+                    alt="Wondernotes On-Device Summary inspector displaying structured summary points and Copy MD, Open note, PDF, Word, Finder, and Obsidian buttons."
+                    width="1600"
+                    height="980"
+                    loading="lazy"
+                  >
                 </div>
-              </div>
+                <figcaption class="shot-caption">
+                  Review on-device Apple Foundation Models summaries and export to Markdown, Obsidian, PDF, or Word (.docx).
+                </figcaption>
+              </figure>
             </article>
           </div>
 
@@ -543,88 +401,54 @@
                 </button>
               </div>
 
-              <div class="story-visual-stage" aria-hidden="true">
-                <!-- Slide 01 visual -->
-                <div class="story-visual is-active" data-visual="0">
-                  <div class="story-card visual-capture">
-                    <div class="menubar-mock">
-                      <span class="mb-dot"></span>
-                      <span class="mb-title">Wondernotes menu bar</span>
-                      <span class="mb-time">14:28</span>
-                    </div>
-                    <div class="floating-pill-card">
-                      <div class="fp-top">
-                        <span class="rec-dot rec-dot-pulse"></span>
-                        <span class="fp-status">Recording playback</span>
-                        <span class="mono-time">00:14:28</span>
-                      </div>
-                      <div class="fp-wave">
-                        <span></span><span></span><span></span><span class="wave-accent"></span><span></span><span></span><span></span><span></span><span></span>
-                      </div>
-                      <div class="fp-controls">
-                        <span class="pill-chip chip-forest">ScreenCaptureKit</span>
-                        <span class="pill-chip">Mic off</span>
-                        <span class="pill-btn-group">
-                          <span class="mini-ctrl">Pause</span>
-                          <span class="mini-ctrl mini-ctrl-stop">Stop</span>
-                        </span>
-                      </div>
-                    </div>
-                    <div class="visual-caption">Floating mini-pill stays quietly above lecture slides.</div>
+              <div class="story-visual-stage">
+                <!-- Slide 01 real screenshot -->
+                <figure class="story-visual is-active" data-visual="0">
+                  <div class="shot-frame shot-frame-story">
+                    <img
+                      src="assets/screenshot-main.png"
+                      alt="Wondernotes main window showing the Start recording System audio capture bar and live transcript drawer."
+                      width="1600"
+                      height="925"
+                      loading="lazy"
+                    >
                   </div>
-                </div>
+                  <figcaption class="story-shot-caption">
+                    Capture Mac system playback via the Start recording pill, menu bar, or floating mini-pill while your microphone stays off.
+                  </figcaption>
+                </figure>
 
-                <!-- Slide 02 visual -->
-                <div class="story-visual" data-visual="1">
-                  <div class="story-card visual-live">
-                    <div class="vl-toolbar">
-                      <span class="pill-chip chip-forest">Auto: EN / 粵 / 繁中</span>
-                      <span class="hotkey-badge">&#8997;&#8984;P Pause / Resume</span>
-                    </div>
-                    <div class="vl-transcript">
-                      <div class="vl-line">
-                        <span class="mono-time">14:02</span>
-                        <span>Mitral and tricuspid valves snap shut, producing S1 at the start of isovolumetric contraction.</span>
-                      </div>
-                      <div class="vl-line">
-                        <span class="mono-time">14:15</span>
-                        <span>Semilunar valves stay closed until left ventricular pressure exceeds ~80&nbsp;mmHg.</span>
-                      </div>
-                      <div class="vl-line is-fresh">
-                        <span class="mono-time">14:24</span>
-                        <span>Rapid ejection delivers ~70&nbsp;mL stroke volume at rest…<span class="typing-caret"></span></span>
-                      </div>
-                    </div>
-                    <div class="vl-scratchpad">
-                      <div class="vl-scratch-title">Floating scratchpad</div>
-                      <p>Compare Wiggers diagram pressure curves before Friday’s quiz</p>
-                      <p>Double-check c-wave timing on JVP</p>
-                    </div>
+                <!-- Slide 02 real screenshot -->
+                <figure class="story-visual" data-visual="1">
+                  <div class="shot-frame shot-frame-story">
+                    <img
+                      src="assets/screenshot-workspace.png"
+                      alt="Wondernotes four-pane workspace showing live timestamped transcript lines alongside Markdown lecture notes."
+                      width="1600"
+                      height="805"
+                      loading="lazy"
+                    >
                   </div>
-                </div>
+                  <figcaption class="story-shot-caption">
+                    Follow live English, Mandarin (Traditional), Cantonese, or auto-detected transcripts next to your notes with global pause/resume hotkeys.
+                  </figcaption>
+                </figure>
 
-                <!-- Slide 03 visual -->
-                <div class="story-visual" data-visual="2">
-                  <div class="story-card visual-export">
-                    <div class="ve-path">
-                      <span class="forest-dot"></span>
-                      <code>~/Documents/Lecture Notes/BIO 101.md</code>
-                    </div>
-                    <div class="ve-doc">
-                      <div class="ve-md-h1"># BIO 101: Cardiac Cycle</div>
-                      <div class="ve-md-h2">## On-Device Summary (Study Guide)</div>
-                      <div class="ve-md-line">- **Isovolumetric contraction:** AV valves close (S1); all valves shut</div>
-                      <div class="ve-md-line">- **Ventricular ejection:** LV &gt; 80 mmHg; stroke volume ~70 mL</div>
-                      <div class="ve-md-line">- **Isovolumetric relaxation:** Aortic closure (S2) and dicrotic notch</div>
-                    </div>
-                    <div class="ve-chips">
-                      <span class="pill-chip chip-forest">Obsidian vault</span>
-                      <span class="pill-chip">Markdown .md</span>
-                      <span class="pill-chip">PDF</span>
-                      <span class="pill-chip">Word .docx</span>
-                    </div>
+                <!-- Slide 03 real screenshot -->
+                <figure class="story-visual" data-visual="2">
+                  <div class="shot-frame shot-frame-story">
+                    <img
+                      src="assets/screenshot-summary.png"
+                      alt="Wondernotes On-Device Summary inspector with Apple Foundation Models output and Copy MD, Open note, PDF, Word, Finder, and Obsidian buttons."
+                      width="1600"
+                      height="980"
+                      loading="lazy"
+                    >
                   </div>
-                </div>
+                  <figcaption class="story-shot-caption">
+                    Review on-device Apple Foundation Models summaries and export directly to Markdown, Obsidian, PDF, or Word (<code>.docx</code>).
+                  </figcaption>
+                </figure>
               </div>
             </div>
           </div>
@@ -640,7 +464,7 @@
             Built for quiet focus and local ownership.
           </h2>
           <p class="section-lead">
-            Native macOS recording, multilingual local speech models, and plain files you control.
+            Free, MIT-licensed native macOS recording, local multilingual speech models, and plain files you control.
           </p>
         </div>
 
@@ -723,7 +547,7 @@
             </div>
             <h3>Local-first, optional cloud keys</h3>
             <p>
-              Runs locally by default. Optionally add your own API keys for cloud transcription with OpenAI, Gemini, ElevenLabs, Cohere, or custom OpenAI-compatible endpoints.
+              Runs locally by default with zero subscription cost. Optionally add your own API keys for cloud transcription with OpenAI, Gemini, ElevenLabs, Cohere, or custom OpenAI-compatible endpoints.
             </p>
           </article>
         </div>
@@ -743,8 +567,13 @@
             </div>
           </div>
 
+          <p class="license-pill">
+            <span class="forest-dot" aria-hidden="true"></span>
+            <span>Free forever, MIT open source</span>
+          </p>
+
           <p class="download-desc">
-            Each GitHub release includes a <code>.dmg</code> installer, a <code>.zip</code> archive, and a <code>SHA256SUMS</code> file for checksum verification.
+            No subscriptions, no paywalls, and no account required. Full source code is available on GitHub, and each release includes a <code>.dmg</code> installer, a <code>.zip</code> archive, and <code>SHA256SUMS</code> for verification.
           </p>
 
           <div class="download-cta-row">
@@ -753,6 +582,9 @@
                 <path d="M9 3v8.25m0 0l-3.25-3.25M9 11.25l3.25-3.25M3.5 14.25h11" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
               </svg>
               <span>Download for macOS</span>
+            </a>
+            <a class="btn btn-secondary" href="https://github.com/hotonyhi-ui/Wondernotes" target="_blank" rel="noopener noreferrer">
+              <span>View source on GitHub</span>
             </a>
           </div>
 
@@ -816,6 +648,30 @@
         </div>
 
         <div class="faq-list">
+          <div class="faq-item">
+            <h3 class="faq-heading">
+              <button
+                type="button"
+                class="faq-trigger"
+                aria-expanded="false"
+                aria-controls="faq-answer-free"
+                id="faq-q-free"
+              >
+                <span>Is Wondernotes really free and open source?</span>
+                <span class="faq-icon" aria-hidden="true"></span>
+              </button>
+            </h3>
+            <div class="faq-panel" id="faq-answer-free" role="region" aria-labelledby="faq-q-free" hidden>
+              <div class="faq-panel-inner">
+                <p>
+                  Yes. Wondernotes is 100% free with no subscriptions, no paywalls, and no account required.
+                  The full source code is published on GitHub under the <strong>MIT License</strong>.
+                  Recording, local transcription, and on-device summaries run directly on your Mac; if you choose to use optional cloud transcription, you connect your own API keys directly to your chosen provider.
+                </p>
+              </div>
+            </div>
+          </div>
+
           <div class="faq-item">
             <h3 class="faq-heading">
               <button
@@ -929,7 +785,7 @@
       <div class="footer-brand">
         <img src="assets/app-icon.png" alt="" width="22" height="22">
         <span class="footer-wordmark">Wondernotes</span>
-        <span class="footer-copy">&copy; Wondernotes</span>
+        <span class="footer-copy">Free and open source under the MIT License</span>
       </div>
       <nav class="footer-links" aria-label="Footer">
         <a href="https://github.com/hotonyhi-ui/Wondernotes" target="_blank" rel="noopener noreferrer">GitHub</a>
