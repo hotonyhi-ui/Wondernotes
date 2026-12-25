@@ -1,5 +1,7 @@
 # Wondernotes
 
+Website: [https://wondernotes-app.vercel.app](https://wondernotes-app.vercel.app)
+
 Wondernotes (formerly Lecture Notes) is a native macOS Swift/AppKit app (`com.tony.lecturenotes`) that records your Mac's system playback audio with ScreenCaptureKit, transcribes English, Mandarin, and Cantonese locally, generates on-device summaries with Apple Foundation Models, and saves Markdown notes into a folder or Obsidian vault.
 
 <!-- Add a screenshot or short demo GIF here later. Do not commit a broken image URL. -->
