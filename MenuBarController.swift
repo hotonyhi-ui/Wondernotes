@@ -38,26 +38,26 @@ struct MenuBarState: Equatable {
                 let totalRaw = status[ofRange.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
                 let total = totalRaw.trimmingCharacters(in: CharacterSet(charactersIn: "…."))
                 if !part.isEmpty, !total.isEmpty {
-                    return "Part \(part)/\(total)…"
+                    return L10n.tr("menubar.part_progress", part, total)
                 }
             }
         }
         if status.hasPrefix("Condensing") {
-            return "Condensing…"
+            return L10n.tr("menubar.condensing")
         }
         if status.hasPrefix("Combining") {
-            return "Combining…"
+            return L10n.tr("menubar.combining")
         }
-        if status.hasPrefix("Transcribing") {
-            return "Transcribing…"
+        if status.hasPrefix("Transcribing") || status.hasPrefix(L10n.tr("menubar.transcribing_prefix")) {
+            return L10n.tr("menubar.transcribing")
         }
-        if status.hasPrefix("Saving") {
-            return "Saving…"
+        if status.hasPrefix("Saving") || status.hasPrefix(L10n.tr("menubar.saving_prefix")) {
+            return L10n.tr("menubar.saving")
         }
-        if status.hasPrefix("Summarizing") {
-            return "Summarizing…"
+        if status.hasPrefix("Summarizing") || status.hasPrefix(L10n.tr("menubar.summarizing_prefix")) {
+            return L10n.tr("menubar.summarizing")
         }
-        return "Making note…"
+        return L10n.tr("menubar.making_note")
     }
 
     var buttonTitle: String {
@@ -65,7 +65,7 @@ struct MenuBarState: Equatable {
         case .recording, .paused:
             return " \(elapsedText)"
         case .silenceDetected:
-            return " No audio \(elapsedText)"
+            return " \(L10n.tr("menubar.no_audio_elapsed", elapsedText))"
         case .makingNote(let status):
             return " \(Self.compactMakingNoteLabel(status))"
         case .idle, .recordingSaved, .noteSaved, .problem:
@@ -94,21 +94,23 @@ final class MenuBarController: NSObject {
     private let statusItem: NSStatusItem
     private let menu = NSMenu()
     private let actions: MenuBarActions
+    private var lastState: MenuBarState?
+    private var languageChangeObserver: NSObjectProtocol?
 
-    private let statusMenuItem = NSMenuItem(title: "Ready.", action: nil, keyEquivalent: "")
-    private let toggleWindowItem = NSMenuItem(title: "Hide Wondernotes", action: #selector(handleToggleWindow), keyEquivalent: "")
-    private let togglePillItem = NSMenuItem(title: "Show Floating Mini-Pill", action: #selector(handleToggleFloatingPill), keyEquivalent: "")
-    private let toggleScratchpadItem = NSMenuItem(title: "Open Floating Scratchpad (⌃⌥N)", action: #selector(handleToggleFloatingScratchpad), keyEquivalent: "")
-    private let startItem = NSMenuItem(title: "Start recording", action: #selector(handleStartRecording), keyEquivalent: "")
-    private let pauseItem = NSMenuItem(title: "Pause (⌃⌥P)", action: #selector(handleTogglePause), keyEquivalent: "")
-    private let stopItem = NSMenuItem(title: "Stop recording (⌃⌥S)", action: #selector(handleStopRecording), keyEquivalent: "")
-    private let makeNoteItem = NSMenuItem(title: "Make note", action: #selector(handleMakeNote), keyEquivalent: "")
-    private let openNoteItem = NSMenuItem(title: "Open last note", action: #selector(handleOpenLastNote), keyEquivalent: "")
-    private let openObsidianItem = NSMenuItem(title: "Open last note in Obsidian", action: #selector(handleOpenLastNoteInObsidian), keyEquivalent: "")
-    private let revealFinderItem = NSMenuItem(title: "Reveal last note in Finder", action: #selector(handleRevealLastNoteInFinder), keyEquivalent: "")
-    private let stopServersItem = NSMenuItem(title: "Stop ASR servers", action: #selector(handleStopServers), keyEquivalent: "")
-    private let settingsItem = NSMenuItem(title: "Settings…", action: #selector(handleOpenSettings), keyEquivalent: ",")
-    private let quitItem = NSMenuItem(title: "Quit Wondernotes", action: #selector(handleQuit), keyEquivalent: "q")
+    private let statusMenuItem = NSMenuItem(title: L10n.tr("status.ready"), action: nil, keyEquivalent: "")
+    private let toggleWindowItem = NSMenuItem(title: L10n.tr("menubar.hide_wondernotes"), action: #selector(handleToggleWindow), keyEquivalent: "")
+    private let togglePillItem = NSMenuItem(title: L10n.tr("menubar.show_floating_pill"), action: #selector(handleToggleFloatingPill), keyEquivalent: "")
+    private let toggleScratchpadItem = NSMenuItem(title: L10n.tr("menubar.open_scratchpad"), action: #selector(handleToggleFloatingScratchpad), keyEquivalent: "")
+    private let startItem = NSMenuItem(title: L10n.tr("pill.start_recording"), action: #selector(handleStartRecording), keyEquivalent: "")
+    private let pauseItem = NSMenuItem(title: L10n.tr("common.pause"), action: #selector(handleTogglePause), keyEquivalent: "")
+    private let stopItem = NSMenuItem(title: L10n.tr("menu.recording.stop"), action: #selector(handleStopRecording), keyEquivalent: "")
+    private let makeNoteItem = NSMenuItem(title: L10n.tr("pill.make_note"), action: #selector(handleMakeNote), keyEquivalent: "")
+    private let openNoteItem = NSMenuItem(title: L10n.tr("menubar.open_last_note"), action: #selector(handleOpenLastNote), keyEquivalent: "")
+    private let openObsidianItem = NSMenuItem(title: L10n.tr("menubar.open_last_note_obsidian"), action: #selector(handleOpenLastNoteInObsidian), keyEquivalent: "")
+    private let revealFinderItem = NSMenuItem(title: L10n.tr("menubar.reveal_last_note_finder"), action: #selector(handleRevealLastNoteInFinder), keyEquivalent: "")
+    private let stopServersItem = NSMenuItem(title: L10n.tr("menubar.stop_asr_servers"), action: #selector(handleStopServers), keyEquivalent: "")
+    private let settingsItem = NSMenuItem(title: L10n.tr("menu.settings"), action: #selector(handleOpenSettings), keyEquivalent: ",")
+    private let quitItem = NSMenuItem(title: L10n.tr("menu.app.quit"), action: #selector(handleQuit), keyEquivalent: "q")
 
     init(actions: MenuBarActions) {
         self.actions = actions
@@ -161,9 +163,43 @@ final class MenuBarController: NSObject {
             button.toolTip = "Wondernotes"
             applySymbol(name: "waveform.circle", color: nil, to: button)
         }
+
+        languageChangeObserver = NotificationCenter.default.addObserver(
+            forName: .appLanguageDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshLocalization()
+        }
+    }
+
+    deinit {
+        if let observer = languageChangeObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+    func refreshLocalization() {
+        startItem.title = L10n.tr("pill.start_recording")
+        makeNoteItem.title = L10n.tr("pill.make_note")
+        openNoteItem.title = L10n.tr("menubar.open_last_note")
+        openObsidianItem.title = L10n.tr("menubar.open_last_note_obsidian")
+        revealFinderItem.title = L10n.tr("menubar.reveal_last_note_finder")
+        stopServersItem.title = L10n.tr("menubar.stop_asr_servers")
+        settingsItem.title = L10n.tr("menu.settings")
+        quitItem.title = L10n.tr("menu.app.quit")
+        if let lastState {
+            update(lastState)
+        } else {
+            statusMenuItem.title = L10n.tr("status.ready")
+            toggleWindowItem.title = L10n.tr("menubar.hide_wondernotes")
+            togglePillItem.title = L10n.tr("menubar.show_floating_pill")
+            toggleScratchpadItem.title = L10n.tr("menubar.open_scratchpad")
+        }
     }
 
     func update(_ state: MenuBarState) {
+        lastState = state
         if let button = statusItem.button {
             let (symbolName, symbolColor) = symbolAppearance(for: state.phase)
             applySymbol(name: symbolName, color: symbolColor, to: button)
@@ -180,12 +216,12 @@ final class MenuBarController: NSObject {
         }
 
         statusMenuItem.title = statusSummary(for: state)
-        toggleWindowItem.title = state.isWindowVisible ? "Hide Wondernotes" : "Show Wondernotes"
-        togglePillItem.title = state.isFloatingPillVisible ? "Hide Floating Mini-Pill" : "Show Floating Mini-Pill"
+        toggleWindowItem.title = state.isWindowVisible ? L10n.tr("menubar.hide_wondernotes") : L10n.tr("menu.window.show")
+        togglePillItem.title = state.isFloatingPillVisible ? L10n.tr("menubar.hide_floating_pill") : L10n.tr("menubar.show_floating_pill")
         let spLabel = state.scratchpadShortcutLabel.isEmpty ? "" : " (\(state.scratchpadShortcutLabel))"
         toggleScratchpadItem.title = (state.isFloatingPillVisible && state.isFloatingScratchpadExpanded)
-            ? "Collapse Floating Scratchpad\(spLabel)"
-            : "Open Floating Scratchpad\(spLabel)"
+            ? L10n.tr("menubar.collapse_scratchpad") + spLabel
+            : L10n.tr("menubar.open_scratchpad") + spLabel
 
         let isActiveSession: Bool
         switch state.phase {
@@ -200,12 +236,12 @@ final class MenuBarController: NSObject {
 
         let pLabel = state.pauseShortcutLabel.isEmpty ? "" : " (\(state.pauseShortcutLabel))"
         pauseItem.isHidden = !isActiveSession
-        pauseItem.title = state.isPaused ? "Resume\(pLabel)" : "Pause\(pLabel)"
+        pauseItem.title = (state.isPaused ? L10n.tr("common.resume") : L10n.tr("common.pause")) + pLabel
         pauseItem.isEnabled = state.canPause
 
         let sLabel = state.stopShortcutLabel.isEmpty ? "" : " (\(state.stopShortcutLabel))"
         stopItem.isHidden = !isActiveSession
-        stopItem.title = "Stop recording\(sLabel)"
+        stopItem.title = L10n.tr("menu.recording.stop") + sLabel
         stopItem.isEnabled = state.canStop
 
         makeNoteItem.isEnabled = state.canMakeNote
@@ -247,21 +283,24 @@ final class MenuBarController: NSObject {
     private func statusSummary(for state: MenuBarState) -> String {
         switch state.phase {
         case .recording:
-            return state.elapsedText.isEmpty ? "Recording" : "Recording · \(state.elapsedText)"
+            return state.elapsedText.isEmpty ? L10n.tr("menubar.status.recording") : L10n.tr("sidebar.live.recording_elapsed", state.elapsedText)
         case .paused:
-            return state.elapsedText.isEmpty ? "Paused" : "Paused · \(state.elapsedText)"
+            return state.elapsedText.isEmpty ? L10n.tr("menubar.status.paused") : L10n.tr("sidebar.live.paused_elapsed", state.elapsedText)
         case .silenceDetected:
-            return state.elapsedText.isEmpty ? "Silence detected" : "Silence detected · \(state.elapsedText)"
+            return state.elapsedText.isEmpty ? L10n.tr("notification.silence.title") : L10n.tr("menubar.status.silence_elapsed", state.elapsedText)
         case .makingNote(let detail):
-            return detail.isEmpty ? "Making note…" : detail
+            return detail.isEmpty ? L10n.tr("menubar.making_note") : detail
         case .recordingSaved:
-            return state.statusDetail.isEmpty ? "Recording saved." : state.statusDetail
+            return state.statusDetail.isEmpty ? L10n.tr("status.recording_saved") : state.statusDetail
         case .noteSaved:
-            return state.statusDetail.isEmpty ? "Note saved." : state.statusDetail
+            return state.statusDetail.isEmpty ? L10n.tr("status.note_saved") : state.statusDetail
         case .problem:
-            return state.statusDetail.isEmpty ? "Problem" : state.statusDetail
+            return state.statusDetail.isEmpty ? L10n.tr("menubar.status.problem") : state.statusDetail
         case .idle:
-            return state.statusDetail.isEmpty ? "Ready." : state.statusDetail
+            if state.statusDetail.isEmpty || state.statusDetail == "Ready." {
+                return L10n.tr("status.ready")
+            }
+            return state.statusDetail
         }
     }
 

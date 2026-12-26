@@ -208,16 +208,17 @@ private final class WhitePaperPreviewView: NSView {
         }
 
         if selected.isEmpty {
-            let emptyLabel = NSTextField(wrappingLabelWithString: "Select at least one section to preview.")
+            let emptyLabel = NSTextField(wrappingLabelWithString: L10n.tr("export.preview.select_section"))
             emptyLabel.font = .systemFont(ofSize: 9.5, weight: .regular)
             emptyLabel.textColor = LectureDocumentExporter.PrintPalette.inkMuted
             sectionsStack.addArrangedSubview(emptyLabel)
-            footerRight.stringValue = "0 pages"
+            footerRight.stringValue = L10n.tr("export.preview.zero_pages")
             return
         }
 
         for (idx, section) in selected.enumerated() {
-            let heading = NSTextField(labelWithString: selected.count > 1 ? "\(idx + 1). \(section.title)" : section.title)
+            let localizedSectionTitle = exportLocalizedSectionTitle(section)
+            let heading = NSTextField(labelWithString: selected.count > 1 ? "\(idx + 1). \(localizedSectionTitle)" : localizedSectionTitle)
             heading.font = .systemFont(ofSize: 9, weight: .bold)
             heading.textColor = LectureDocumentExporter.PrintPalette.accentBlue
 
@@ -238,11 +239,13 @@ private final class WhitePaperPreviewView: NSView {
         }
 
         if !options.combineIntoSingleDocument && selected.count > 1 {
-            footerRight.stringValue = "\(selected.count) separate files"
+            footerRight.stringValue = L10n.tr("export.preview.separate_files", selected.count)
         } else {
             let doc = LectureDocumentExporter.buildAttributedDocument(payload: payload, sections: selected, options: options)
             let pages = LectureDocumentExporter.estimatedPageCount(for: doc)
-            footerRight.stringValue = pages == 1 ? "Page 1 of 1" : "Page 1 of \(pages)"
+            footerRight.stringValue = pages == 1
+                ? L10n.tr("export.preview.page_1_of_1")
+                : L10n.tr("export.preview.page_1_of_n", pages)
         }
     }
 
@@ -285,6 +288,28 @@ private final class WhitePaperPreviewView: NSView {
     }
 }
 
+private func exportLocalizedSectionTitle(_ section: LectureExportSection) -> String {
+    switch section {
+    case .notes: return L10n.tr("export.section.notes")
+    case .summary: return L10n.tr("export.section.summary")
+    case .transcript: return L10n.tr("export.section.transcript")
+    }
+}
+
+private func exportLocalizedFormatTitle(_ format: LectureExportFormat) -> String {
+    switch format {
+    case .pdf: return L10n.tr("export.format.pdf")
+    case .docx: return L10n.tr("export.format.word_docx")
+    }
+}
+
+private func exportLocalizedButtonTitle(_ format: LectureExportFormat) -> String {
+    switch format {
+    case .pdf: return L10n.tr("export.button.pdf")
+    case .docx: return L10n.tr("export.button.word")
+    }
+}
+
 // MARK: - Unified Export Sheet Controller (Option A)
 
 final class LectureExportSheetController: NSWindowController {
@@ -294,6 +319,13 @@ final class LectureExportSheetController: NSWindowController {
     private(set) var currentOptions: LectureExportOptions
     private let onConfirmExport: (LectureExportOptions) -> Void
 
+    private var headerTitleLabel: NSTextField?
+    private var formatCaptionLabel: NSTextField?
+    private var sectionsCaptionLabel: NSTextField?
+    private var optionsCaptionLabel: NSTextField?
+    private var previewCaptionLabel: NSTextField?
+    private var shortcutTextLabel: NSTextField?
+    private var cancelButton: NSButton?
     private var formatSegmented: NSSegmentedControl!
     private var sectionCheckboxes: [LectureExportSection: NSButton] = [:]
     private var sectionBadges: [LectureExportSection: ExportBadgePillView] = [:]
@@ -303,6 +335,7 @@ final class LectureExportSheetController: NSWindowController {
     private var previewCard: WhitePaperPreviewView!
     private var filenamePill: ExportBadgePillView!
     private var exportButton: NSButton!
+    private var languageChangeObserver: NSObjectProtocol?
 
     init(
         payload: LectureExportPayload,
@@ -313,6 +346,19 @@ final class LectureExportSheetController: NSWindowController {
         self.currentOptions = initialOptions ?? LectureExportOptions.defaultOptions(for: payload)
         self.onConfirmExport = onConfirmExport
         super.init(window: nil)
+        languageChangeObserver = NotificationCenter.default.addObserver(
+            forName: .appLanguageDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshLocalization()
+        }
+    }
+
+    deinit {
+        if let observer = languageChangeObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
     }
 
     required init?(coder: NSCoder) {
@@ -326,7 +372,7 @@ final class LectureExportSheetController: NSWindowController {
             backing: .buffered,
             defer: false
         )
-        win.title = "Export Lecture"
+        win.title = L10n.tr("export.title")
         win.titleVisibility = .hidden
         win.titlebarAppearsTransparent = true
         win.isReleasedWhenClosed = false
@@ -335,6 +381,28 @@ final class LectureExportSheetController: NSWindowController {
         let root = buildContentView()
         win.contentView = root
         self.window = win
+        syncControlsFromState()
+    }
+
+    func refreshLocalization() {
+        guard isWindowLoaded else { return }
+        window?.title = L10n.tr("export.title")
+        headerTitleLabel?.stringValue = L10n.tr("export.title")
+        formatCaptionLabel?.stringValue = L10n.tr("export.caption.format")
+        sectionsCaptionLabel?.stringValue = L10n.tr("export.caption.sections")
+        optionsCaptionLabel?.stringValue = L10n.tr("export.caption.options")
+        previewCaptionLabel?.stringValue = L10n.tr("export.caption.preview")
+        shortcutTextLabel?.stringValue = L10n.tr("export.quick_export")
+        cancelButton?.title = L10n.tr("common.cancel")
+        for (idx, format) in LectureExportFormat.allCases.enumerated() {
+            formatSegmented.setLabel(exportLocalizedFormatTitle(format), forSegment: idx)
+        }
+        for section in LectureExportSection.allCases {
+            sectionCheckboxes[section]?.title = exportLocalizedSectionTitle(section)
+        }
+        combineCheckbox.title = L10n.tr("export.option.combine")
+        headerMetadataCheckbox.title = L10n.tr("export.option.header_date")
+        timestampsCheckbox.title = L10n.tr("export.option.timestamps")
         syncControlsFromState()
     }
 
@@ -357,10 +425,11 @@ final class LectureExportSheetController: NSWindowController {
         // Header
         let header = NSView()
         header.translatesAutoresizingMaskIntoConstraints = false
-        let titleLabel = NSTextField(labelWithString: "Export Lecture")
+        let titleLabel = NSTextField(labelWithString: L10n.tr("export.title"))
         titleLabel.font = .systemFont(ofSize: 15, weight: .bold)
         titleLabel.textColor = .labelColor
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        headerTitleLabel = titleLabel
 
         let subtitleLabel = NSTextField(labelWithString: payload.displayTitle)
         subtitleLabel.font = .systemFont(ofSize: 11.5, weight: .regular)
@@ -383,9 +452,10 @@ final class LectureExportSheetController: NSWindowController {
         leftColumn.translatesAutoresizingMaskIntoConstraints = false
 
         // FORMAT
-        let formatCaption = makeCaption("FORMAT")
+        let formatCaption = makeCaption(L10n.tr("export.caption.format"))
+        formatCaptionLabel = formatCaption
         formatSegmented = NSSegmentedControl(
-            labels: LectureExportFormat.allCases.map(\.displayTitle),
+            labels: LectureExportFormat.allCases.map(exportLocalizedFormatTitle),
             trackingMode: .selectOne,
             target: self,
             action: #selector(handleFormatChanged(_:))
@@ -399,7 +469,8 @@ final class LectureExportSheetController: NSWindowController {
         formatSegmented.widthAnchor.constraint(equalTo: formatGroup.widthAnchor).isActive = true
 
         // INCLUDE SECTIONS
-        let sectionsCaption = makeCaption("INCLUDE SECTIONS")
+        let sectionsCaption = makeCaption(L10n.tr("export.caption.sections"))
+        sectionsCaptionLabel = sectionsCaption
         let sectionsCard = ExportSheetSurfaceView(
             fillColor: MainWindowTheme.bgDrawer,
             borderColor: MainWindowTheme.borderSubtle,
@@ -426,7 +497,7 @@ final class LectureExportSheetController: NSWindowController {
             row.spacing = 8
             row.translatesAutoresizingMaskIntoConstraints = false
 
-            let checkbox = NSButton(checkboxWithTitle: section.title, target: self, action: #selector(handleSectionToggle(_:)))
+            let checkbox = NSButton(checkboxWithTitle: exportLocalizedSectionTitle(section), target: self, action: #selector(handleSectionToggle(_:)))
             checkbox.tag = idx
             checkbox.font = .systemFont(ofSize: 12, weight: .medium)
             checkbox.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -466,10 +537,11 @@ final class LectureExportSheetController: NSWindowController {
         sectionsCard.widthAnchor.constraint(equalTo: sectionsGroup.widthAnchor).isActive = true
 
         // DOCUMENT OPTIONS
-        let optionsCaption = makeCaption("DOCUMENT OPTIONS")
-        combineCheckbox = makeOptionCheckbox("Combine into one document", action: #selector(handleOptionToggle(_:)))
-        headerMetadataCheckbox = makeOptionCheckbox("Include lecture header & date", action: #selector(handleOptionToggle(_:)))
-        timestampsCheckbox = makeOptionCheckbox("Include [MM:SS] timestamps", action: #selector(handleOptionToggle(_:)))
+        let optionsCaption = makeCaption(L10n.tr("export.caption.options"))
+        optionsCaptionLabel = optionsCaption
+        combineCheckbox = makeOptionCheckbox(L10n.tr("export.option.combine"), action: #selector(handleOptionToggle(_:)))
+        headerMetadataCheckbox = makeOptionCheckbox(L10n.tr("export.option.header_date"), action: #selector(handleOptionToggle(_:)))
+        timestampsCheckbox = makeOptionCheckbox(L10n.tr("export.option.timestamps"), action: #selector(handleOptionToggle(_:)))
         let optionsGroup = makeVerticalGroup([optionsCaption, combineCheckbox, headerMetadataCheckbox, timestampsCheckbox], spacing: 6)
         leftColumn.addArrangedSubview(optionsGroup)
         optionsGroup.widthAnchor.constraint(equalTo: leftColumn.widthAnchor).isActive = true
@@ -483,7 +555,8 @@ final class LectureExportSheetController: NSWindowController {
         rightColumn.spacing = 8
         rightColumn.translatesAutoresizingMaskIntoConstraints = false
 
-        let previewCaption = makeCaption("LIVE PREVIEW")
+        let previewCaption = makeCaption(L10n.tr("export.caption.preview"))
+        previewCaptionLabel = previewCaption
         previewCard = WhitePaperPreviewView()
         filenamePill = ExportBadgePillView(truncatesMiddle: true)
 
@@ -501,17 +574,19 @@ final class LectureExportSheetController: NSWindowController {
         let shortcutPill = ExportBadgePillView()
         shortcutPill.configure(text: "⇧⌘E", background: MainWindowTheme.bgCanvas, foreground: .secondaryLabelColor)
 
-        let shortcutText = NSTextField(labelWithString: "Quick Export")
+        let shortcutText = NSTextField(labelWithString: L10n.tr("export.quick_export"))
         shortcutText.font = .systemFont(ofSize: 11, weight: .regular)
         shortcutText.textColor = .secondaryLabelColor
         shortcutText.translatesAutoresizingMaskIntoConstraints = false
+        shortcutTextLabel = shortcutText
 
-        let cancelButton = NSButton(title: "Cancel", target: self, action: #selector(handleCancel))
+        let cancelButton = NSButton(title: L10n.tr("common.cancel"), target: self, action: #selector(handleCancel))
         cancelButton.bezelStyle = .rounded
         cancelButton.keyEquivalent = "\u{1b}"
         cancelButton.translatesAutoresizingMaskIntoConstraints = false
+        self.cancelButton = cancelButton
 
-        exportButton = NSButton(title: "Export PDF…", target: self, action: #selector(handleExport))
+        exportButton = NSButton(title: exportLocalizedButtonTitle(currentOptions.format), target: self, action: #selector(handleExport))
         exportButton.bezelStyle = .rounded
         exportButton.keyEquivalent = "\r"
         exportButton.hasDestructiveAction = false
@@ -621,16 +696,16 @@ final class LectureExportSheetController: NSWindowController {
         headerMetadataCheckbox.state = currentOptions.includeHeaderMetadata ? .on : .off
         timestampsCheckbox.state = currentOptions.includeTimestamps ? .on : .off
 
-        exportButton.title = currentOptions.format.buttonTitle
+        exportButton.title = exportLocalizedButtonTitle(currentOptions.format)
         exportButton.isEnabled = !selected.isEmpty
 
         previewCard.update(payload: payload, options: currentOptions)
 
         let pillText: String
         if selected.isEmpty {
-            pillText = "No sections selected"
+            pillText = L10n.tr("export.no_sections_selected")
         } else if !currentOptions.combineIntoSingleDocument && selected.count > 1 {
-            pillText = "\(selected.count) .\(currentOptions.format.fileExtension) files"
+            pillText = L10n.tr("export.separate_files_pill", selected.count, currentOptions.format.fileExtension)
         } else {
             pillText = LectureDocumentExporter.suggestedFileName(
                 payload: payload,

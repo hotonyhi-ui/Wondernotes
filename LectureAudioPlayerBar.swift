@@ -95,6 +95,7 @@ final class LectureAudioPlayerBar: NSView {
     private var player: AVPlayer?
     private var timeObserverToken: Any?
     private var endObserver: NSObjectProtocol?
+    private var languageChangeObserver: NSObjectProtocol?
     private var statusObservation: NSKeyValueObservation?
     private var durationLoadTask: Task<Void, Never>?
     private var loadGeneration: Int = 0
@@ -129,6 +130,9 @@ final class LectureAudioPlayerBar: NSView {
             player.removeTimeObserver(token)
         }
         if let observer = endObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        if let observer = languageChangeObserver {
             NotificationCenter.default.removeObserver(observer)
         }
         statusObservation?.invalidate()
@@ -331,11 +335,19 @@ final class LectureAudioPlayerBar: NSView {
         layer?.borderWidth = 1
 
         configurePlayPauseButton()
-        configureSkipButton(skipBackButton, symbolName: "gobackward.15", toolTip: "Back 15s", action: #selector(handleSkipBack))
-        configureSkipButton(skipForwardButton, symbolName: "goforward.15", toolTip: "Forward 15s", action: #selector(handleSkipForward))
+        configureSkipButton(skipBackButton, symbolName: "gobackward.15", toolTip: L10n.tr("audio.back_15s"), action: #selector(handleSkipBack))
+        configureSkipButton(skipForwardButton, symbolName: "goforward.15", toolTip: L10n.tr("audio.forward_15s"), action: #selector(handleSkipForward))
         configureSlider()
         configureTimeLabel()
         configureSpeedButton()
+
+        languageChangeObserver = NotificationCenter.default.addObserver(
+            forName: .appLanguageDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshLocalization()
+        }
 
         let stack = NSStackView(views: [
             playPauseButton,
@@ -396,8 +408,8 @@ final class LectureAudioPlayerBar: NSView {
         playPauseButton.layer?.cornerRadius = Self.playButtonSize / 2
         playPauseButton.target = self
         playPauseButton.action = #selector(handlePlayPause)
-        playPauseButton.setAccessibilityLabel("Play or Pause")
-        playPauseButton.toolTip = "Play"
+        playPauseButton.setAccessibilityLabel(L10n.tr("audio.play_or_pause"))
+        playPauseButton.toolTip = L10n.tr("audio.play")
         playPauseButton.onHoverChanged = { [weak self] _ in
             self?.refreshAppearanceColors()
         }
@@ -434,7 +446,7 @@ final class LectureAudioPlayerBar: NSView {
         scrubSlider.controlSize = .small
         scrubSlider.target = self
         scrubSlider.action = #selector(handleSliderChanged)
-        scrubSlider.setAccessibilityLabel("Playback position")
+        scrubSlider.setAccessibilityLabel(L10n.tr("audio.playback_position"))
         scrubSlider.onTrackingChanged = { [weak self] isTracking, value in
             guard let self = self else { return }
             self.isScrubbing = isTracking
@@ -470,8 +482,8 @@ final class LectureAudioPlayerBar: NSView {
         speedButton.layer?.borderWidth = 1
         speedButton.target = self
         speedButton.action = #selector(handleSpeedCycle)
-        speedButton.toolTip = "Speed"
-        speedButton.setAccessibilityLabel("Playback speed")
+        speedButton.toolTip = L10n.tr("audio.speed")
+        speedButton.setAccessibilityLabel(L10n.tr("audio.playback_speed"))
         speedButton.onHoverChanged = { [weak self] _ in
             self?.refreshAppearanceColors()
         }
@@ -574,7 +586,7 @@ final class LectureAudioPlayerBar: NSView {
 
         statusObservation = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
             guard observedItem.status == .failed else { return }
-            let message = observedItem.error?.localizedDescription ?? "Unable to play audio file."
+            let message = observedItem.error?.localizedDescription ?? L10n.tr("audio.error.unable_to_play")
             Task { @MainActor [weak self] in
                 guard let self = self, self.player?.currentItem === observedItem else { return }
                 self.isPlaying = false
@@ -619,12 +631,27 @@ final class LectureAudioPlayerBar: NSView {
         return nonNegative
     }
 
+    func refreshLocalization() {
+        playPauseButton.setAccessibilityLabel(L10n.tr("audio.play_or_pause"))
+        updatePlayPauseAppearance()
+        let backTip = L10n.tr("audio.back_15s")
+        skipBackButton.toolTip = backTip
+        skipBackButton.setAccessibilityLabel(backTip)
+        let fwdTip = L10n.tr("audio.forward_15s")
+        skipForwardButton.toolTip = fwdTip
+        skipForwardButton.setAccessibilityLabel(fwdTip)
+        scrubSlider.setAccessibilityLabel(L10n.tr("audio.playback_position"))
+        speedButton.toolTip = L10n.tr("audio.speed")
+        speedButton.setAccessibilityLabel(L10n.tr("audio.playback_speed"))
+    }
+
     private func updatePlayPauseAppearance() {
         let symbolName = isPlaying ? "pause.fill" : "play.fill"
+        let desc = isPlaying ? L10n.tr("common.pause") : L10n.tr("audio.play")
         let config = NSImage.SymbolConfiguration(pointSize: 11, weight: .bold)
-        playPauseButton.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: isPlaying ? "Pause" : "Play")?
+        playPauseButton.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: desc)?
             .withSymbolConfiguration(config)
-        playPauseButton.toolTip = isPlaying ? "Pause" : "Play"
+        playPauseButton.toolTip = desc
     }
 
     private func updateSpeedTitle() {

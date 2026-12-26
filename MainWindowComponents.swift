@@ -75,13 +75,14 @@ enum MainWindowTheme {
 
 final class PaneModeSwitch: NSView {
     private let control = NSSegmentedControl(
-        labels: ["Notes", "Both", "Transcript"],
+        labels: [L10n.tr("pane.notes"), L10n.tr("pane.both"), L10n.tr("pane.transcript")],
         trackingMode: .selectOne,
         target: nil,
         action: nil
     )
     private(set) var mode: MainWindowLayout.PaneMode
     var onChange: ((MainWindowLayout.PaneMode) -> Void)?
+    private var languageChangeObserver: NSObjectProtocol?
 
     var segmentTitles: [String] {
         (0..<control.segmentCount).map { control.label(forSegment: $0) ?? "" }
@@ -97,8 +98,8 @@ final class PaneModeSwitch: NSView {
         control.font = .systemFont(ofSize: 11, weight: .medium)
         control.target = self
         control.action = #selector(handleChange)
-        control.setAccessibilityLabel("View")
-        control.toolTip = "View"
+        control.setAccessibilityLabel(L10n.tr("pane.view"))
+        control.toolTip = L10n.tr("pane.view")
         addSubview(control)
         NSLayoutConstraint.activate([
             control.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -108,10 +109,31 @@ final class PaneModeSwitch: NSView {
             heightAnchor.constraint(equalToConstant: 24),
         ])
         apply(mode)
+        languageChangeObserver = NotificationCenter.default.addObserver(
+            forName: .appLanguageDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshLocalization()
+        }
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        if let observer = languageChangeObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+    func refreshLocalization() {
+        control.setLabel(L10n.tr("pane.notes"), forSegment: 0)
+        control.setLabel(L10n.tr("pane.both"), forSegment: 1)
+        control.setLabel(L10n.tr("pane.transcript"), forSegment: 2)
+        control.setAccessibilityLabel(L10n.tr("pane.view"))
+        control.toolTip = L10n.tr("pane.view")
     }
 
     func select(_ mode: MainWindowLayout.PaneMode) {
@@ -942,6 +964,22 @@ final class AdaptiveBottomPillView: NSView {
             name: NSPopUpButton.willPopUpNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAppLanguageDidChange),
+            name: .appLanguageDidChange,
+            object: nil
+        )
+    }
+
+    @objc private func handleAppLanguageDidChange() {
+        refreshLocalization()
+    }
+
+    func refreshLocalization() {
+        guard let state = lastState else { return }
+        renderPhase(state.phase, state: state)
+        updateGlassAppearance()
     }
 
     @objc private func handlePopUpWillPopUp(_ notification: Notification) {
@@ -1033,7 +1071,7 @@ final class AdaptiveBottomPillView: NSView {
         switch phase {
         case .idle:
             let start = PillActionButton()
-            start.textTitle = "Start recording"
+            start.textTitle = L10n.tr("pill.start_recording")
             start.dotColorToken = MainWindowTheme.stateRecording
             start.backgroundColorToken = .labelColor
             start.foregroundColorToken = .windowBackgroundColor
@@ -1041,13 +1079,13 @@ final class AdaptiveBottomPillView: NSView {
             start.target = self
             start.action = #selector(handleStartRecording)
             start.isEnabled = state.canStart
-            start.toolTip = "Record"
+            start.toolTip = L10n.tr("pill.record")
             startButton = start
             stackView.addArrangedSubview(start)
 
             addDivider()
 
-            let label = NSTextField(labelWithString: "System audio")
+            let label = NSTextField(labelWithString: L10n.tr("pill.system_audio"))
             label.font = .systemFont(ofSize: 12, weight: .medium)
             label.textColor = .secondaryLabelColor
             stackView.addArrangedSubview(label)
@@ -1064,7 +1102,7 @@ final class AdaptiveBottomPillView: NSView {
 
             addDivider()
 
-            let pause = makePauseResumeButton(title: "Pause", symbol: "pause.fill", enabled: state.canPause)
+            let pause = makePauseResumeButton(title: L10n.tr("common.pause"), symbol: "pause.fill", enabled: state.canPause)
             pauseButton = pause
             stackView.addArrangedSubview(pause)
 
@@ -1081,13 +1119,13 @@ final class AdaptiveBottomPillView: NSView {
             waveformView = waveform
             stackView.addArrangedSubview(waveform)
 
-            let timer = makeTimerLabel(text: "\(state.elapsedText) · Paused", color: MainWindowTheme.stateWarning)
+            let timer = makeTimerLabel(text: L10n.tr("pill.elapsed_paused", state.elapsedText), color: MainWindowTheme.stateWarning)
             timerLabel = timer
             stackView.addArrangedSubview(timer)
 
             addDivider()
 
-            let resume = makePauseResumeButton(title: "Resume", symbol: "play.fill", enabled: state.canPause)
+            let resume = makePauseResumeButton(title: L10n.tr("common.resume"), symbol: "play.fill", enabled: state.canPause)
             pauseButton = resume
             stackView.addArrangedSubview(resume)
 
@@ -1098,12 +1136,12 @@ final class AdaptiveBottomPillView: NSView {
         case .silenceWarning:
             let icon = NSImageView()
             let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
-            icon.image = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: "Warning")?
+            icon.image = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: L10n.tr("common.warning"))?
                 .withSymbolConfiguration(config)
             icon.contentTintColor = MainWindowTheme.stateWarning
             stackView.addArrangedSubview(icon)
 
-            let warn = NSTextField(labelWithString: "No playback audio — check volume")
+            let warn = NSTextField(labelWithString: L10n.tr("pill.silence_warning"))
             warn.font = .systemFont(ofSize: 12, weight: .medium)
             warn.textColor = .labelColor
             stackView.addArrangedSubview(warn)
@@ -1114,7 +1152,7 @@ final class AdaptiveBottomPillView: NSView {
 
             addDivider()
 
-            let pause = makePauseResumeButton(title: "Pause", symbol: "pause.fill", enabled: state.canPause)
+            let pause = makePauseResumeButton(title: L10n.tr("common.pause"), symbol: "pause.fill", enabled: state.canPause)
             pauseButton = pause
             stackView.addArrangedSubview(pause)
 
@@ -1129,13 +1167,13 @@ final class AdaptiveBottomPillView: NSView {
             popup.target = self
             popup.action = #selector(handleTemplatePopupChanged(_:))
             popup.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            popup.toolTip = "Template"
+            popup.toolTip = L10n.tr("pill.template")
             templatePopUp = popup
             populateTemplatePopUp(popup)
             stackView.addArrangedSubview(popup)
 
             let makeNote = PillActionButton()
-            makeNote.textTitle = "Make note"
+            makeNote.textTitle = L10n.tr("pill.make_note")
             makeNote.sfSymbolName = "sparkles"
             makeNote.backgroundColorToken = .controlAccentColor
             makeNote.foregroundColorToken = .white
@@ -1143,13 +1181,13 @@ final class AdaptiveBottomPillView: NSView {
             makeNote.target = self
             makeNote.action = #selector(handleMakeNote)
             makeNote.isEnabled = state.canMakeNote
-            makeNote.toolTip = "Make note"
+            makeNote.toolTip = L10n.tr("pill.make_note")
             makeNoteButton = makeNote
             stackView.addArrangedSubview(makeNote)
 
             addDivider()
 
-            let newRec = makeIconButton(symbol: "record.circle", tooltip: "Record", action: #selector(handleStartRecording))
+            let newRec = makeIconButton(symbol: "record.circle", tooltip: L10n.tr("pill.record"), action: #selector(handleStartRecording))
             newRec.isEnabled = state.canStart
             newRecordingButton = newRec
             stackView.addArrangedSubview(newRec)
@@ -1182,24 +1220,24 @@ final class AdaptiveBottomPillView: NSView {
             regenPopup.action = #selector(handleRegeneratePopupChanged(_:))
             regeneratePopUp = regenPopup
             populateRegeneratePopUp(regenPopup)
-            regenPopup.toolTip = "Re-generate"
+            regenPopup.toolTip = L10n.tr("pill.regenerate")
             stackView.addArrangedSubview(regenPopup)
 
             let openNote = PillActionButton()
-            openNote.textTitle = "Open note"
+            openNote.textTitle = L10n.tr("summary.open_note")
             openNote.sfSymbolName = "doc.text"
             openNote.backgroundColorToken = .controlAccentColor
             openNote.foregroundColorToken = .white
             openNote.horizontalPadding = 13
             openNote.target = self
             openNote.action = #selector(handleOpenNote)
-            openNote.toolTip = "Open note"
+            openNote.toolTip = L10n.tr("summary.open_note")
             stackView.addArrangedSubview(openNote)
 
-            let exportPDF = makeIconButton(symbol: "doc.richtext", tooltip: "PDF", action: #selector(handleExportPDF))
+            let exportPDF = makeIconButton(symbol: "doc.richtext", tooltip: L10n.tr("export.format.pdf"), action: #selector(handleExportPDF))
             stackView.addArrangedSubview(exportPDF)
 
-            let exportWord = makeIconButton(symbol: "doc", tooltip: "Word", action: #selector(handleExportWord))
+            let exportWord = makeIconButton(symbol: "doc", tooltip: L10n.tr("export.format.word"), action: #selector(handleExportWord))
             stackView.addArrangedSubview(exportWord)
 
             if NoteQuickOpen.isObsidianInstalled {
@@ -1207,12 +1245,12 @@ final class AdaptiveBottomPillView: NSView {
                 stackView.addArrangedSubview(openObsidian)
             }
 
-            let reveal = makeIconButton(symbol: "folder", tooltip: "Finder", action: #selector(handleRevealInFinder))
+            let reveal = makeIconButton(symbol: "folder", tooltip: L10n.tr("common.finder"), action: #selector(handleRevealInFinder))
             stackView.addArrangedSubview(reveal)
 
             addDivider()
 
-            let newRec = makeIconButton(symbol: "record.circle", tooltip: "Record", action: #selector(handleStartRecording))
+            let newRec = makeIconButton(symbol: "record.circle", tooltip: L10n.tr("pill.record"), action: #selector(handleStartRecording))
             newRec.isEnabled = state.canStart
             newRecordingButton = newRec
             stackView.addArrangedSubview(newRec)
@@ -1228,7 +1266,7 @@ final class AdaptiveBottomPillView: NSView {
             pauseButton?.isEnabled = state.canPause
             stopButton?.isEnabled = state.canStop
         case .paused:
-            timerLabel?.stringValue = "\(state.elapsedText) · Paused"
+            timerLabel?.stringValue = L10n.tr("pill.elapsed_paused", state.elapsedText)
             pauseButton?.isEnabled = state.canPause
             stopButton?.isEnabled = state.canStop
         case .silenceWarning:
@@ -1269,7 +1307,7 @@ final class AdaptiveBottomPillView: NSView {
 
     private func makeStopButton(enabled: Bool) -> PillActionButton {
         let button = PillActionButton()
-        button.textTitle = "Stop"
+        button.textTitle = L10n.tr("common.stop")
         button.sfSymbolName = "stop.fill"
         button.backgroundColorToken = MainWindowTheme.dangerTint
         button.foregroundColorToken = MainWindowTheme.stateRecording
@@ -1277,7 +1315,7 @@ final class AdaptiveBottomPillView: NSView {
         button.target = self
         button.action = #selector(handleStopRecording)
         button.isEnabled = enabled
-        button.toolTip = "Stop"
+        button.toolTip = L10n.tr("common.stop")
         return button
     }
 
@@ -1313,7 +1351,7 @@ final class AdaptiveBottomPillView: NSView {
             menu.addItem(.separator())
         }
 
-        let openItem = NSMenuItem(title: "Open Templates Folder…", action: nil, keyEquivalent: "")
+        let openItem = NSMenuItem(title: L10n.tr("common.open_templates_folder"), action: nil, keyEquivalent: "")
         openItem.representedObject = Self.openTemplatesFolderMarker
         menu.addItem(openItem)
 
@@ -1327,7 +1365,7 @@ final class AdaptiveBottomPillView: NSView {
         guard let menu = popup.menu else { return }
 
         // First item is the pullsDown button title.
-        let titleItem = NSMenuItem(title: "Re-generate", action: nil, keyEquivalent: "")
+        let titleItem = NSMenuItem(title: L10n.tr("pill.regenerate"), action: nil, keyEquivalent: "")
         menu.addItem(titleItem)
 
         for template in cachedTemplates {
@@ -1340,7 +1378,7 @@ final class AdaptiveBottomPillView: NSView {
             menu.addItem(.separator())
         }
 
-        let openItem = NSMenuItem(title: "Open Templates Folder…", action: nil, keyEquivalent: "")
+        let openItem = NSMenuItem(title: L10n.tr("common.open_templates_folder"), action: nil, keyEquivalent: "")
         openItem.representedObject = Self.openTemplatesFolderMarker
         menu.addItem(openItem)
     }
@@ -1509,21 +1547,61 @@ final class EngineSettingsPopoverController: NSViewController {
 
     private let rootStack = NSStackView()
     private let serversStack = NSStackView()
-    private(set) var stopButton = NSButton(title: "Stop", target: nil, action: nil)
+    private(set) var stopButton = NSButton(title: L10n.tr("common.stop"), target: nil, action: nil)
     private(set) var stopOnQuitSwitch = NSSwitch()
-    private(set) var statusCaptionLabel = NSTextField(labelWithString: "Auto-stops after 15 min idle")
+    private(set) var statusCaptionLabel = NSTextField(labelWithString: L10n.tr("engine.auto_stops_idle"))
+    private var enginesHeaderLabel: NSTextField?
+    private var quitLabel: NSTextField?
+    private var shortcutsHeaderLabel: NSTextField?
+    private var shortcutRowLabels: [NSTextField] = []
+    private var settingsFooterButton: HoverAwareButton?
+    private var languageChangeObserver: NSObjectProtocol?
 
-    private static let shortcuts: [(label: String, keys: String)] = [
-        ("Pause / Resume", "⌘⇧P"),
-        ("Stop recording", "⌘⇧S"),
-        ("Floating scratchpad", "⌃⌥N"),
-        ("Insert timestamp", "⌘T"),
-    ]
+    private static var shortcuts: [(label: String, keys: String)] {
+        [
+            (L10n.tr("settings.shortcuts.pause_resume.title"), "⌘⇧P"),
+            (L10n.tr("settings.shortcuts.stop_recording.title"), "⌘⇧S"),
+            (L10n.tr("engine.shortcut.floating_scratchpad"), "⌃⌥N"),
+            (L10n.tr("settings.shortcuts.in_app.insert_timestamp"), "⌘T"),
+        ]
+    }
 
     init(actions: EnginePopoverActions) {
         self.actions = actions
         super.init(nibName: nil, bundle: nil)
         preferredContentSize = NSSize(width: 300, height: 290)
+        languageChangeObserver = NotificationCenter.default.addObserver(
+            forName: .appLanguageDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshLocalization()
+        }
+    }
+
+    deinit {
+        if let observer = languageChangeObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+    func refreshLocalization() {
+        guard isViewLoaded else { return }
+        if let enginesHeaderLabel {
+            applySectionHeaderText(L10n.tr("engine.section.local_asr"), to: enginesHeaderLabel)
+        }
+        quitLabel?.stringValue = L10n.tr("settings.engines.stop_on_quit.title")
+        if let shortcutsHeaderLabel {
+            applySectionHeaderText(L10n.tr("engine.section.shortcuts"), to: shortcutsHeaderLabel)
+        }
+        let items = Self.shortcuts
+        for (idx, label) in shortcutRowLabels.enumerated() where idx < items.count {
+            label.stringValue = items[idx].label
+        }
+        settingsFooterButton?.title = L10n.tr("menu.settings")
+        if let state = currentState {
+            applyState(state)
+        }
     }
 
     @available(*, unavailable)
@@ -1551,7 +1629,8 @@ final class EngineSettingsPopoverController: NSViewController {
         ])
 
         // Section 1: Local ASR Engines
-        let enginesHeader = makeSectionHeader("LOCAL ASR ENGINES")
+        let enginesHeader = makeSectionHeader(L10n.tr("engine.section.local_asr"))
+        enginesHeaderLabel = enginesHeader
         rootStack.addArrangedSubview(enginesHeader)
 
         serversStack.orientation = .vertical
@@ -1592,9 +1671,10 @@ final class EngineSettingsPopoverController: NSViewController {
         quitRow.alignment = .centerY
         quitRow.translatesAutoresizingMaskIntoConstraints = false
 
-        let quitLabel = NSTextField(labelWithString: "Stop servers on quit")
+        let quitLabel = NSTextField(labelWithString: L10n.tr("settings.engines.stop_on_quit.title"))
         quitLabel.font = .systemFont(ofSize: 12.5)
         quitLabel.textColor = .labelColor
+        self.quitLabel = quitLabel
 
         stopOnQuitSwitch.controlSize = .small
         stopOnQuitSwitch.target = self
@@ -1615,7 +1695,8 @@ final class EngineSettingsPopoverController: NSViewController {
         divider.widthAnchor.constraint(equalTo: rootStack.widthAnchor, constant: -32).isActive = true
 
         // Section 2: Shortcuts
-        let shortcutsHeader = makeSectionHeader("SHORTCUTS")
+        let shortcutsHeader = makeSectionHeader(L10n.tr("engine.section.shortcuts"))
+        shortcutsHeaderLabel = shortcutsHeader
         rootStack.addArrangedSubview(shortcutsHeader)
 
         let shortcutsStack = NSStackView()
@@ -1623,6 +1704,7 @@ final class EngineSettingsPopoverController: NSViewController {
         shortcutsStack.alignment = .leading
         shortcutsStack.spacing = 7
         shortcutsStack.translatesAutoresizingMaskIntoConstraints = false
+        shortcutRowLabels.removeAll()
 
         for shortcut in Self.shortcuts {
             let row = NSStackView()
@@ -1633,6 +1715,7 @@ final class EngineSettingsPopoverController: NSViewController {
             let titleLabel = NSTextField(labelWithString: shortcut.label)
             titleLabel.font = .systemFont(ofSize: 12.5)
             titleLabel.textColor = .labelColor
+            shortcutRowLabels.append(titleLabel)
 
             let keycap = KeycapBadgeView(text: shortcut.keys)
 
@@ -1660,11 +1743,12 @@ final class EngineSettingsPopoverController: NSViewController {
             settingsRow.alignment = .centerY
             settingsRow.translatesAutoresizingMaskIntoConstraints = false
 
-            let settingsButton = HoverAwareButton(title: "Settings…", target: self, action: #selector(handleOpenSettings))
+            let settingsButton = HoverAwareButton(title: L10n.tr("menu.settings"), target: self, action: #selector(handleOpenSettings))
+            settingsFooterButton = settingsButton
             settingsButton.isBordered = false
             settingsButton.font = .systemFont(ofSize: 12.5, weight: .medium)
             settingsButton.contentTintColor = .labelColor
-            settingsButton.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: "Settings")?
+            settingsButton.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: L10n.tr("settings.window.title"))?
                 .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .medium))
             settingsButton.imagePosition = .imageLeading
             settingsButton.imageHugsTitle = true
@@ -1714,15 +1798,15 @@ final class EngineSettingsPopoverController: NSViewController {
         if runningServers.isEmpty {
             let row = makeServerRow(
                 dotColor: .tertiaryLabelColor,
-                title: "All local engines idle — start on demand",
-                subtitle: "Loads automatically when needed"
+                title: L10n.tr("engine.all_idle_title"),
+                subtitle: L10n.tr("engine.all_idle_subtitle")
             )
             serversStack.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: serversStack.widthAnchor).isActive = true
         } else {
             for server in runningServers {
                 let ram = Self.formatRAM(rssMB: server.rssMB)
-                let subtitle = "Running · port \(server.port) · \(ram)"
+                let subtitle = L10n.tr("settings.engines.running_subtitle", server.port, ram)
                 let row = makeServerRow(
                     dotColor: MainWindowTheme.stateSaved,
                     title: server.name,
@@ -1736,12 +1820,12 @@ final class EngineSettingsPopoverController: NSViewController {
         if let msg = state.statusMessage, !msg.isEmpty {
             statusCaptionLabel.stringValue = msg
         } else if state.isStopping {
-            statusCaptionLabel.stringValue = "Stopping servers…"
+            statusCaptionLabel.stringValue = L10n.tr("engine.stopping_servers")
         } else {
-            statusCaptionLabel.stringValue = "Auto-stops after 15 min idle"
+            statusCaptionLabel.stringValue = L10n.tr("engine.auto_stops_idle")
         }
 
-        stopButton.title = state.isStopping ? "Stopping…" : "Stop"
+        stopButton.title = state.isStopping ? L10n.tr("common.stopping") : L10n.tr("common.stop")
         stopButton.isEnabled = state.canStopServers && !state.isStopping
         stopOnQuitSwitch.state = state.stopOnQuit ? .on : .off
 
@@ -1752,13 +1836,17 @@ final class EngineSettingsPopoverController: NSViewController {
 
     private func makeSectionHeader(_ text: String) -> NSTextField {
         let label = NSTextField(labelWithString: text)
+        applySectionHeaderText(text, to: label)
+        return label
+    }
+
+    private func applySectionHeaderText(_ text: String, to label: NSTextField) {
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 10.5, weight: .semibold),
             .foregroundColor: NSColor.secondaryLabelColor,
             .kern: 0.6,
         ]
         label.attributedStringValue = NSAttributedString(string: text, attributes: attrs)
-        return label
     }
 
     private func makeServerRow(dotColor: NSColor, title: String, subtitle: String) -> NSView {
@@ -1885,7 +1973,7 @@ final class TranscriptDrawerView: NSView {
     private let headerBottomBorderView = ThemedDividerView()
     private let liveDotViewImpl = DynamicCircleDotView(diameter: 7, color: .tertiaryLabelColor)
     var liveDotView: NSView { liveDotViewImpl }
-    private let titleLabel = NSTextField(labelWithString: "Live Transcript")
+    private let titleLabel = NSTextField(labelWithString: L10n.tr("transcript.live_title"))
     private let copyButton = HoverAwareButton()
     var copyButtonToolTip: String? { copyButton.toolTip }
     var cancelRetranscribeToolTip: String? { cancelRetranscribeButton.toolTip }
@@ -1975,11 +2063,11 @@ final class TranscriptDrawerView: NSView {
 
         let copyConfig = NSImage.SymbolConfiguration(pointSize: 12, weight: .medium)
         copyButton.isBordered = false
-        copyButton.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: "Copy transcript")?
+        copyButton.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: L10n.tr("transcript.copy_accessibility"))?
             .withSymbolConfiguration(copyConfig)
         copyButton.contentTintColor = .secondaryLabelColor
-        copyButton.toolTip = "Copy"
-        copyButton.setAccessibilityLabel("Copy")
+        copyButton.toolTip = L10n.tr("common.copy")
+        copyButton.setAccessibilityLabel(L10n.tr("common.copy"))
         copyButton.target = self
         copyButton.action = #selector(handleCopy)
         copyButton.translatesAutoresizingMaskIntoConstraints = false
@@ -2012,15 +2100,15 @@ final class TranscriptDrawerView: NSView {
         modelUsedLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         modelUsedLabel.isHidden = true
 
-        configureHeaderChip(retranscribeButton, title: "Retranscribe", action: #selector(handleRetranscribeClicked))
-        configureHeaderChip(confirmRetranscribeButton, title: "Transcribe", action: #selector(handleConfirmRetranscribe))
-        configureHeaderChip(cancelRetranscribeButton, title: "Cancel", action: #selector(handleCancelRetranscribe))
-        retranscribeButton.toolTip = "Retranscribe"
-        confirmRetranscribeButton.toolTip = "Transcribe"
-        cancelRetranscribeButton.toolTip = "Cancel"
-        retranscribeButton.setAccessibilityLabel("Retranscribe")
-        confirmRetranscribeButton.setAccessibilityLabel("Transcribe")
-        cancelRetranscribeButton.setAccessibilityLabel("Cancel")
+        configureHeaderChip(retranscribeButton, title: L10n.tr("transcript.retranscribe"), action: #selector(handleRetranscribeClicked))
+        configureHeaderChip(confirmRetranscribeButton, title: L10n.tr("transcript.transcribe"), action: #selector(handleConfirmRetranscribe))
+        configureHeaderChip(cancelRetranscribeButton, title: L10n.tr("common.cancel"), action: #selector(handleCancelRetranscribe))
+        retranscribeButton.toolTip = L10n.tr("transcript.retranscribe")
+        confirmRetranscribeButton.toolTip = L10n.tr("transcript.transcribe")
+        cancelRetranscribeButton.toolTip = L10n.tr("common.cancel")
+        retranscribeButton.setAccessibilityLabel(L10n.tr("transcript.retranscribe"))
+        confirmRetranscribeButton.setAccessibilityLabel(L10n.tr("transcript.transcribe"))
+        cancelRetranscribeButton.setAccessibilityLabel(L10n.tr("common.cancel"))
         retranscribeButton.isHidden = true
         confirmRetranscribeButton.isHidden = true
         cancelRetranscribeButton.isHidden = true
@@ -2062,7 +2150,7 @@ final class TranscriptDrawerView: NSView {
         addSubview(scrollView)
 
         // Floating "Latest ↓" capsule pill
-        latestButtonImpl.textTitle = "Latest ↓"
+        latestButtonImpl.textTitle = L10n.tr("transcript.latest")
         latestButtonImpl.buttonFont = .systemFont(ofSize: 11.5, weight: .semibold)
         latestButtonImpl.backgroundColorToken = MainWindowTheme.bgChipActive
         latestButtonImpl.foregroundColorToken = .labelColor
@@ -2136,6 +2224,32 @@ final class TranscriptDrawerView: NSView {
             name: NSView.boundsDidChangeNotification,
             object: scrollView.contentView
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAppLanguageDidChange),
+            name: .appLanguageDidChange,
+            object: nil
+        )
+    }
+
+    @objc private func handleAppLanguageDidChange() {
+        refreshLocalization()
+    }
+
+    func refreshLocalization() {
+        copyButton.toolTip = L10n.tr("common.copy")
+        copyButton.setAccessibilityLabel(L10n.tr("common.copy"))
+        retranscribeButton.title = L10n.tr("transcript.retranscribe")
+        retranscribeButton.toolTip = L10n.tr("transcript.retranscribe")
+        retranscribeButton.setAccessibilityLabel(L10n.tr("transcript.retranscribe"))
+        confirmRetranscribeButton.title = L10n.tr("transcript.transcribe")
+        confirmRetranscribeButton.toolTip = L10n.tr("transcript.transcribe")
+        confirmRetranscribeButton.setAccessibilityLabel(L10n.tr("transcript.transcribe"))
+        cancelRetranscribeButton.title = L10n.tr("common.cancel")
+        cancelRetranscribeButton.toolTip = L10n.tr("common.cancel")
+        cancelRetranscribeButton.setAccessibilityLabel(L10n.tr("common.cancel"))
+        updateHeaderIndicator()
+        updateFloatingPillVisibility()
     }
 
     func installEngineControls(languagePopup: NSView, modelPopup: NSView) {
@@ -2430,7 +2544,8 @@ final class TranscriptDrawerView: NSView {
             playbackWordTokens = []
             return
         }
-        if MainWindowLayout.isPlaceholderTranscript(currentTranscript) {
+        if MainWindowLayout.isPlaceholderTranscript(currentTranscript)
+            || Self.isLocalizedPlaceholderTranscript(currentTranscript) {
             alignedWordTokens = nil
             playbackCues = []
             playbackWordTokens = []
@@ -2635,22 +2750,39 @@ final class TranscriptDrawerView: NSView {
         }
     }
 
+    static func isLocalizedPlaceholderTranscript(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return true
+        }
+        let localizedPlaceholders = [
+            L10n.tr("transcript.placeholder.idle"),
+            L10n.tr("transcript.placeholder.no_saved"),
+            L10n.tr("transcript.placeholder.unavailable"),
+            L10n.tr("transcript.placeholder.recording_in_progress"),
+            L10n.tr("transcript.placeholder.live_off"),
+            L10n.tr("transcript.placeholder.listening"),
+            L10n.tr("transcript.placeholder.no_speech"),
+        ]
+        return localizedPlaceholders.contains(trimmed)
+    }
+
     private func updateHeaderIndicator() {
         if isLive {
             liveDotViewImpl.dotColor = MainWindowTheme.stateRecording
-            titleLabel.stringValue = "Live Transcript"
+            titleLabel.stringValue = L10n.tr("transcript.live_title")
         } else if isAudioPlaying {
             liveDotViewImpl.dotColor = NSColor.controlAccentColor
-            titleLabel.stringValue = "Transcript · \(Self.formatCompactTime(currentPlaybackTime, total: playbackDuration))"
+            titleLabel.stringValue = L10n.tr("transcript.title_with_time", Self.formatCompactTime(currentPlaybackTime, total: playbackDuration))
         } else if isHighlightActive {
             liveDotViewImpl.dotColor = NSColor.controlAccentColor.withAlphaComponent(0.55)
-            titleLabel.stringValue = "Transcript · \(Self.formatCompactTime(currentPlaybackTime, total: playbackDuration))"
+            titleLabel.stringValue = L10n.tr("transcript.title_with_time", Self.formatCompactTime(currentPlaybackTime, total: playbackDuration))
         } else if isAligningAudio {
             liveDotViewImpl.dotColor = NSColor.controlAccentColor.withAlphaComponent(0.45)
-            titleLabel.stringValue = "Transcript · Syncing…"
+            titleLabel.stringValue = L10n.tr("transcript.title_syncing")
         } else {
             liveDotViewImpl.dotColor = .tertiaryLabelColor
-            titleLabel.stringValue = "Transcript"
+            titleLabel.stringValue = L10n.tr("pane.transcript")
         }
     }
 
@@ -2681,7 +2813,7 @@ final class TranscriptDrawerView: NSView {
     private func updateFloatingPillVisibility() {
         if !isLive && isHighlightActive {
             if !isFollowingAudio {
-                latestButtonImpl.textTitle = "Follow audio"
+                latestButtonImpl.textTitle = L10n.tr("transcript.follow_audio")
                 latestButtonImpl.backgroundColorToken = NSColor.controlAccentColor
                 latestButtonImpl.foregroundColorToken = .white
                 latestButtonImpl.borderColorToken = NSColor.controlAccentColor
@@ -2692,7 +2824,7 @@ final class TranscriptDrawerView: NSView {
             return
         }
 
-        latestButtonImpl.textTitle = "Latest ↓"
+        latestButtonImpl.textTitle = L10n.tr("transcript.latest")
         latestButtonImpl.backgroundColorToken = MainWindowTheme.bgChipActive
         latestButtonImpl.foregroundColorToken = .labelColor
         latestButtonImpl.borderColorToken = MainWindowTheme.borderSubtle
