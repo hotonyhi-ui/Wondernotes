@@ -16,13 +16,13 @@ enum SettingsSection: String, CaseIterable {
 
     var title: String {
         switch self {
-        case .general: return "General"
-        case .recording: return "Recording"
-        case .notesStorage: return "Notes & Storage"
-        case .editingToolbar: return "Editing Toolbar"
-        case .markdownGuide: return "Markdown Guide"
-        case .shortcuts: return "Shortcuts"
-        case .engines: return "Engines"
+        case .general: return L10n.tr("settings.section.general")
+        case .recording: return L10n.tr("settings.section.recording")
+        case .notesStorage: return L10n.tr("settings.section.notes_storage")
+        case .editingToolbar: return L10n.tr("settings.section.editing_toolbar")
+        case .markdownGuide: return L10n.tr("settings.section.markdown_guide")
+        case .shortcuts: return L10n.tr("settings.section.shortcuts")
+        case .engines: return L10n.tr("settings.section.engines")
         }
     }
 
@@ -40,25 +40,25 @@ enum SettingsSection: String, CaseIterable {
 
     fileprivate var headerTitle: String {
         switch self {
-        case .general: return "General"
-        case .recording: return "Recording & Transcript"
-        case .notesStorage: return "Notes & Storage"
-        case .editingToolbar: return "Editing Toolbar"
-        case .markdownGuide: return "Markdown Guide"
-        case .shortcuts: return "Shortcuts"
-        case .engines: return "Engines"
+        case .general: return L10n.tr("settings.header.general")
+        case .recording: return L10n.tr("settings.header.recording")
+        case .notesStorage: return L10n.tr("settings.header.notes_storage")
+        case .editingToolbar: return L10n.tr("settings.header.editing_toolbar")
+        case .markdownGuide: return L10n.tr("settings.header.markdown_guide")
+        case .shortcuts: return L10n.tr("settings.header.shortcuts")
+        case .engines: return L10n.tr("settings.header.engines")
         }
     }
 
     fileprivate var headerSubtitle: String {
         switch self {
-        case .general: return "Appearance, startup behavior, notifications, and permissions."
-        case .recording: return "Transcription language, live captions, and silence detection."
-        case .notesStorage: return "Notes folder, Obsidian vault, cloud desktop folders, note templates, and local audio files."
-        case .editingToolbar: return "Choose where the Markdown formatting toolbar appears, customize visible tool groups, and pick your default highlight color."
-        case .markdownGuide: return "Obsidian Flavored Markdown syntax, slash commands, and typing tips for your notes."
-        case .shortcuts: return "Global click-to-record hotkeys and in-app keyboard shortcuts."
-        case .engines: return "Local engines, per-language ASR models, downloads, and cloud API keys."
+        case .general: return L10n.tr("settings.subtitle.general")
+        case .recording: return L10n.tr("settings.subtitle.recording")
+        case .notesStorage: return L10n.tr("settings.subtitle.notes_storage")
+        case .editingToolbar: return L10n.tr("settings.subtitle.editing_toolbar")
+        case .markdownGuide: return L10n.tr("settings.subtitle.markdown_guide")
+        case .shortcuts: return L10n.tr("settings.subtitle.shortcuts")
+        case .engines: return L10n.tr("settings.subtitle.engines")
         }
     }
 }
@@ -88,34 +88,35 @@ enum SettingsSearchIndex {
 
     static func catalog() -> [SettingsSearchItem] {
         var items: [SettingsSearchItem] = [
-            .init(section: .general, title: "Appearance", subtitle: "Light, dark, or match your Mac.", keywords: ["theme", "dark mode", "light mode"]),
-            .init(section: .general, title: "Launch at Login", subtitle: "Automatically open Wondernotes when you sign in.", keywords: ["startup", "login"]),
-            .init(section: .general, title: "Show Floating Mini-Pill on launch", subtitle: "Keep the compact recording pill visible when the app opens.", keywords: ["hud", "pill"]),
-            .init(section: .general, title: "Silence detected notifications", subtitle: "Alert when playback audio stays silent during recording.", keywords: ["notify"]),
-            .init(section: .general, title: "Note saved notifications", subtitle: "Confirm when a generated note is saved.", keywords: ["notify"]),
-            .init(section: .general, title: "Screen & System Audio Recording", subtitle: "Captures Mac playback audio only — never your screen or microphone.", keywords: ["permission", "privacy", "tcc", "audio", "recording", "allow", "setup"]),
-            .init(section: .recording, title: "Default transcription language", subtitle: "Used when starting new recordings and generating notes.", keywords: ["locale", "cantonese", "english"]),
-            .init(section: .recording, title: "Live transcript while recording", subtitle: "Periodically transcribe audio chunks into the live transcript pane.", keywords: ["captions", "live"]),
-            .init(section: .recording, title: "Chunk interval", subtitle: "How often live caption segments are transcribed.", keywords: ["captions"]),
-            .init(section: .recording, title: "Silence alert", subtitle: "Warn if no playback audio is detected while recording.", keywords: ["quiet", "volume"]),
-            .init(section: .recording, title: "Silence threshold", subtitle: "Seconds of quiet audio before showing a warning.", keywords: ["quiet"]),
-            .init(section: .recording, title: "Open Summary inspector by default", subtitle: "Show the summary pane automatically on launch.", keywords: ["summary", "inspector"]),
-            .init(section: .notesStorage, title: "Notes Folder", subtitle: "Folder where lecture notes are saved.", keywords: ["folder", "markdown", "icloud", "google drive", "dropbox"]),
-            .init(section: .notesStorage, title: "Obsidian vault", subtitle: "Choose the vault Obsidian should open lecture notes from.", keywords: ["obsidian", "vault"]),
-            .init(section: .notesStorage, title: "Default Note Template", subtitle: "Default format for new summaries.", keywords: ["template", "summary"]),
-            .init(section: .notesStorage, title: "Custom Templates", subtitle: "Edit or add Markdown templates on disk.", keywords: ["template"]),
-            .init(section: .notesStorage, title: "Saved Audio & Transcripts", subtitle: "Local recordings storage and cleanup.", keywords: ["recordings", "disk", "trash"]),
-            .init(section: .notesStorage, title: "Cleanup Policy", subtitle: "Move older local recordings to Trash.", keywords: ["trash", "delete"]),
-            .init(section: .notesStorage, title: "Editing Toolbar", subtitle: "Position, floating selection behavior, highlight color, and visible groups.", keywords: ["markdown", "format"]),
-            .init(section: .editingToolbar, title: "Toolbar Position", subtitle: "Where the Markdown formatting toolbar appears.", keywords: ["top bar"]),
-            .init(section: .editingToolbar, title: "Also show floating bar on selection", subtitle: "Show the floating selection pill when highlighting text even while Top Bar is pinned.", keywords: ["selection"]),
-            .init(section: .editingToolbar, title: "Default Highlight Color", subtitle: "Color used by ⌘⇧H and the highlight indicator on the toolbar.", keywords: ["highlight"]),
-            .init(section: .editingToolbar, title: "Undo & Redo", subtitle: "Undo and redo buttons.", keywords: ["toolbar"]),
-            .init(section: .editingToolbar, title: "Headings (H1–H6)", subtitle: "Heading level menu for paragraphs and H1–H6.", keywords: ["toolbar"]),
-            .init(section: .editingToolbar, title: "Inline Formatting", subtitle: "Bold, italic, strikethrough, inline code, and highlight.", keywords: ["toolbar"]),
-            .init(section: .editingToolbar, title: "Lists & Indentation", subtitle: "Bullet list, numbered list, task checklist, indent, and outdent.", keywords: ["toolbar"]),
-            .init(section: .editingToolbar, title: "Blocks & Insert", subtitle: "Blockquote, callouts, links, code/math blocks, tables, wikilinks, and timestamps.", keywords: ["toolbar"]),
-            .init(section: .editingToolbar, title: "Reset Editing Toolbar", subtitle: "Restore Top Bar mode, default yellow highlight, and all visible tool groups.", keywords: ["reset"]),
+            .init(section: .general, title: L10n.tr("settings.general.app_language.title"), subtitle: L10n.tr("settings.general.app_language.subtitle"), keywords: ["language", "app language", "interface", "ui", "locale", "localization", "語言", "语言", "言語", "언어", "idioma", "langue"]),
+            .init(section: .general, title: L10n.tr("settings.general.appearance.title"), subtitle: L10n.tr("settings.general.appearance.subtitle"), keywords: ["appearance", "theme", "dark mode", "light mode"]),
+            .init(section: .general, title: L10n.tr("settings.general.launch_at_login.title"), subtitle: L10n.tr("settings.general.launch_at_login.subtitle"), keywords: ["startup", "login"]),
+            .init(section: .general, title: L10n.tr("settings.general.floating_pill.title"), subtitle: L10n.tr("settings.general.floating_pill.subtitle"), keywords: ["hud", "pill"]),
+            .init(section: .general, title: L10n.tr("settings.general.notify_silence.title"), subtitle: L10n.tr("settings.general.notify_silence.subtitle"), keywords: ["notify", "silence"]),
+            .init(section: .general, title: L10n.tr("settings.general.notify_saved.title"), subtitle: L10n.tr("settings.general.notify_saved.subtitle"), keywords: ["notify", "saved"]),
+            .init(section: .general, title: L10n.tr("settings.general.screen_permission.title"), subtitle: L10n.tr("settings.general.screen_permission.subtitle"), keywords: ["permission", "privacy", "tcc", "audio", "recording", "allow", "setup"]),
+            .init(section: .recording, title: L10n.tr("settings.recording.default_language.title"), subtitle: L10n.tr("settings.recording.default_language.subtitle"), keywords: ["locale", "cantonese", "english", "transcription", "language"]),
+            .init(section: .recording, title: L10n.tr("settings.recording.live_transcript.title"), subtitle: L10n.tr("settings.recording.live_transcript.subtitle"), keywords: ["captions", "live"]),
+            .init(section: .recording, title: L10n.tr("settings.recording.chunk_interval.title"), subtitle: L10n.tr("settings.recording.chunk_interval.subtitle"), keywords: ["captions"]),
+            .init(section: .recording, title: L10n.tr("settings.recording.silence_alert.title"), subtitle: L10n.tr("settings.recording.silence_alert.subtitle"), keywords: ["quiet", "volume"]),
+            .init(section: .recording, title: L10n.tr("settings.recording.silence_threshold.title"), subtitle: L10n.tr("settings.recording.silence_threshold.subtitle"), keywords: ["quiet"]),
+            .init(section: .recording, title: L10n.tr("settings.recording.summary_default.title"), subtitle: L10n.tr("settings.recording.summary_default.subtitle"), keywords: ["summary", "inspector"]),
+            .init(section: .notesStorage, title: L10n.tr("settings.notes.folder.title"), subtitle: L10n.tr("settings.notes.folder.search_subtitle"), keywords: ["folder", "markdown", "icloud", "google drive", "dropbox"]),
+            .init(section: .notesStorage, title: L10n.tr("settings.notes.obsidian_vault.title"), subtitle: L10n.tr("settings.notes.obsidian_vault.search_subtitle"), keywords: ["obsidian", "vault"]),
+            .init(section: .notesStorage, title: L10n.tr("settings.notes.default_template.title"), subtitle: L10n.tr("settings.notes.default_template.subtitle"), keywords: ["template", "summary"]),
+            .init(section: .notesStorage, title: L10n.tr("settings.notes.custom_templates.title"), subtitle: L10n.tr("settings.notes.custom_templates.subtitle"), keywords: ["template"]),
+            .init(section: .notesStorage, title: L10n.tr("settings.notes.saved_audio.title"), subtitle: L10n.tr("settings.notes.saved_audio.search_subtitle"), keywords: ["recordings", "disk", "trash"]),
+            .init(section: .notesStorage, title: L10n.tr("settings.notes.cleanup_policy.title"), subtitle: L10n.tr("settings.notes.cleanup_policy.search_subtitle"), keywords: ["trash", "delete"]),
+            .init(section: .notesStorage, title: L10n.tr("settings.section.editing_toolbar"), subtitle: L10n.tr("settings.notes.editing_toolbar.subtitle"), keywords: ["markdown", "format"]),
+            .init(section: .editingToolbar, title: L10n.tr("settings.toolbar.position.title"), subtitle: L10n.tr("settings.toolbar.position.search_subtitle"), keywords: ["top bar"]),
+            .init(section: .editingToolbar, title: L10n.tr("settings.toolbar.floating_on_selection.title"), subtitle: L10n.tr("settings.toolbar.floating_on_selection.subtitle"), keywords: ["selection"]),
+            .init(section: .editingToolbar, title: L10n.tr("settings.toolbar.default_highlight.title"), subtitle: L10n.tr("settings.toolbar.default_highlight.subtitle"), keywords: ["highlight"]),
+            .init(section: .editingToolbar, title: L10n.tr("settings.toolbar.group.undo_redo.title"), subtitle: L10n.tr("settings.toolbar.group.undo_redo.subtitle"), keywords: ["toolbar"]),
+            .init(section: .editingToolbar, title: L10n.tr("settings.toolbar.group.headings.title"), subtitle: L10n.tr("settings.toolbar.group.headings.subtitle"), keywords: ["toolbar"]),
+            .init(section: .editingToolbar, title: L10n.tr("settings.toolbar.group.inline.title"), subtitle: L10n.tr("settings.toolbar.group.inline.subtitle"), keywords: ["toolbar"]),
+            .init(section: .editingToolbar, title: L10n.tr("settings.toolbar.group.lists.title"), subtitle: L10n.tr("settings.toolbar.group.lists.subtitle"), keywords: ["toolbar"]),
+            .init(section: .editingToolbar, title: L10n.tr("settings.toolbar.group.blocks.title"), subtitle: L10n.tr("settings.toolbar.group.blocks.subtitle"), keywords: ["toolbar"]),
+            .init(section: .editingToolbar, title: L10n.tr("settings.toolbar.reset.title"), subtitle: L10n.tr("settings.toolbar.reset.subtitle"), keywords: ["reset"]),
             .init(section: .markdownGuide, title: "Live Preview", subtitle: "Hides syntax markers off the active line and reveals them as soon as your cursor enters.", keywords: ["markdown"]),
             .init(section: .markdownGuide, title: "Source Mode", subtitle: "Shows all raw Markdown syntax while keeping colors and typography styled.", keywords: ["markdown"]),
             .init(section: .markdownGuide, title: "Slash Commands", subtitle: "Type / at line start or after a space to insert headings, callouts, tables, math, code, or timestamps.", keywords: ["markdown"]),
@@ -123,23 +124,23 @@ enum SettingsSearchIndex {
             .init(section: .markdownGuide, title: "Callouts (13 Types)", subtitle: "Obsidian callout blocks.", keywords: ["markdown"]),
             .init(section: .markdownGuide, title: "Pipe Tables", subtitle: "Markdown tables with alignment.", keywords: ["markdown"]),
             .init(section: .markdownGuide, title: "Audio Timestamps", subtitle: "Clickable [MM:SS] timestamps in notes.", keywords: ["markdown", "seek"]),
-            .init(section: .shortcuts, title: "Floating Scratchpad", subtitle: "Quick capture from any app.", keywords: ["hotkey", "shortcut", "global"]),
-            .init(section: .shortcuts, title: "Pause / Resume", subtitle: "Active while recording.", keywords: ["hotkey", "shortcut"]),
-            .init(section: .shortcuts, title: "Stop recording", subtitle: "Active while recording.", keywords: ["hotkey", "shortcut"]),
-            .init(section: .shortcuts, title: "Reset to Defaults", subtitle: "Restore the default global recording shortcuts.", keywords: ["hotkey"]),
-            .init(section: .shortcuts, title: "In-App Shortcuts", subtitle: "New Lecture, Export, Find, sidebar, transcript drawer, and window shortcuts.", keywords: ["keyboard"]),
-            .init(section: .shortcuts, title: "Markdown Editor Shortcuts", subtitle: "Live Preview, bold, italic, highlight, links, and slash commands.", keywords: ["keyboard"]),
-            .init(section: .engines, title: "Active Local Engine", subtitle: "Local engines start automatically when transcribing and auto-stop when idle.", keywords: ["llama", "server", "ram"]),
-            .init(section: .engines, title: "Stop Servers", subtitle: "Stop running local ASR servers.", keywords: ["llama"]),
-            .init(section: .engines, title: "Stop servers on quit", subtitle: "Free memory by shutting down local engines when quitting.", keywords: ["quit"]),
-            .init(section: .engines, title: "Idle Auto-Stop", subtitle: "Automatically stop unused servers after a quiet period.", keywords: ["timeout"]),
-            .init(section: .engines, title: "Per-Language ASR Models", subtitle: "Choose the transcription model for each language.", keywords: ["asr", "model"]),
-            .init(section: .engines, title: "Add / Manage Languages", subtitle: "Pin languages used for transcription.", keywords: ["language"]),
-            .init(section: .engines, title: "Use fast local model for live preview", subtitle: "Keeps live captions snappy when using heavy or cloud final models.", keywords: ["live preview"]),
-            .init(section: .engines, title: "Preferred fast model", subtitle: "Used during recording when fast preview is enabled.", keywords: ["live preview"]),
-            .init(section: .engines, title: "Local Models", subtitle: "Download, cancel, or delete local ASR model files.", keywords: ["download", "gguf", "whisper", "granite", "qwen"]),
-            .init(section: .engines, title: "Add from Hugging Face", subtitle: "Inspect and download a custom local ASR model.", keywords: ["huggingface", "hf"]),
-            .init(section: .engines, title: "Cloud API Keys (BYOK)", subtitle: "Store OpenAI, Cohere, ElevenLabs, Gemini, and custom OpenAI-compatible keys in Keychain.", keywords: ["api", "key", "byok", "cloud"]),
+            .init(section: .shortcuts, title: L10n.tr("settings.shortcuts.floating_scratchpad.title"), subtitle: L10n.tr("settings.shortcuts.floating_scratchpad.subtitle"), keywords: ["hotkey", "shortcut", "global"]),
+            .init(section: .shortcuts, title: L10n.tr("settings.shortcuts.pause_resume.title"), subtitle: L10n.tr("settings.shortcuts.active_while_recording"), keywords: ["hotkey", "shortcut"]),
+            .init(section: .shortcuts, title: L10n.tr("settings.shortcuts.stop_recording.title"), subtitle: L10n.tr("settings.shortcuts.active_while_recording"), keywords: ["hotkey", "shortcut"]),
+            .init(section: .shortcuts, title: L10n.tr("settings.shortcuts.reset_defaults"), subtitle: L10n.tr("settings.shortcuts.reset_defaults.search_subtitle"), keywords: ["hotkey"]),
+            .init(section: .shortcuts, title: L10n.tr("settings.shortcuts.in_app.search_title"), subtitle: L10n.tr("settings.shortcuts.in_app.search_subtitle"), keywords: ["keyboard"]),
+            .init(section: .shortcuts, title: L10n.tr("settings.shortcuts.markdown.search_title"), subtitle: L10n.tr("settings.shortcuts.markdown.search_subtitle"), keywords: ["keyboard"]),
+            .init(section: .engines, title: L10n.tr("settings.engines.active_local.search_title"), subtitle: L10n.tr("settings.engines.idle_subtitle"), keywords: ["llama", "server", "ram"]),
+            .init(section: .engines, title: L10n.tr("settings.engines.stop_servers"), subtitle: L10n.tr("settings.engines.stop_servers.search_subtitle"), keywords: ["llama"]),
+            .init(section: .engines, title: L10n.tr("settings.engines.stop_on_quit.title"), subtitle: L10n.tr("settings.engines.stop_on_quit.subtitle"), keywords: ["quit"]),
+            .init(section: .engines, title: L10n.tr("settings.engines.idle_auto_stop.title"), subtitle: L10n.tr("settings.engines.idle_auto_stop.subtitle"), keywords: ["timeout"]),
+            .init(section: .engines, title: L10n.tr("settings.engines.per_language.search_title"), subtitle: L10n.tr("settings.engines.per_language.search_subtitle"), keywords: ["asr", "model"]),
+            .init(section: .engines, title: L10n.tr("settings.engines.manage_languages.search_title"), subtitle: L10n.tr("settings.engines.manage_languages.search_subtitle"), keywords: ["language"]),
+            .init(section: .engines, title: L10n.tr("settings.engines.fast_live.title"), subtitle: L10n.tr("settings.engines.fast_live.subtitle"), keywords: ["live preview"]),
+            .init(section: .engines, title: L10n.tr("settings.engines.fast_model.title"), subtitle: L10n.tr("settings.engines.fast_model.subtitle"), keywords: ["live preview"]),
+            .init(section: .engines, title: L10n.tr("settings.engines.local_models.search_title"), subtitle: L10n.tr("settings.engines.local_models.search_subtitle"), keywords: ["download", "gguf", "whisper", "granite", "qwen"]),
+            .init(section: .engines, title: L10n.tr("settings.engines.add_hf.search_title"), subtitle: L10n.tr("settings.engines.add_hf.search_subtitle"), keywords: ["huggingface", "hf"]),
+            .init(section: .engines, title: L10n.tr("settings.engines.cloud_keys.search_title"), subtitle: L10n.tr("settings.engines.cloud_keys.search_subtitle"), keywords: ["api", "key", "byok", "cloud"]),
         ]
 
         for model in ASRModelCatalog.shared.models {
@@ -156,8 +157,8 @@ enum SettingsSearchIndex {
             items.append(
                 SettingsSearchItem(
                     section: .engines,
-                    title: "\(provider.displayName) API Key",
-                    subtitle: "Save, test, or clear the \(provider.displayName) cloud transcription key.",
+                    title: L10n.tr("settings.engines.cloud_key.search_title", provider.displayName),
+                    subtitle: L10n.tr("settings.engines.cloud_key.search_subtitle", provider.displayName),
                     keywords: [provider.rawValue, "api", "key", "cloud"]
                 )
             )
@@ -411,6 +412,10 @@ private final class SettingsSidebarButton: NSButton {
         updateAppearance()
     }
 
+    func refreshLocalization() {
+        updateAppearance()
+    }
+
     private func updateAppearance() {
         let bgToken: NSColor?
         if isSelectedItem {
@@ -502,6 +507,10 @@ private final class SettingsSearchResultButton: NSButton {
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
+        updateAppearance()
+    }
+
+    func refreshLocalization() {
         updateAppearance()
     }
 
@@ -761,6 +770,10 @@ final class HotKeyRecorderControl: HoverAwareButton {
         updateAppearance()
     }
 
+    func refreshLocalization() {
+        updateAppearance()
+    }
+
     private func updateAppearance() {
         let idleFill = (isPointerHovered && isEnabled) ? MainWindowTheme.bgChipActive : MainWindowTheme.bgChip
         let bgToken = isRecordingShortcut ? NSColor.controlAccentColor.withAlphaComponent(0.14) : idleFill
@@ -769,7 +782,7 @@ final class HotKeyRecorderControl: HoverAwareButton {
         layer?.borderWidth = isRecordingShortcut ? 1.25 : 0.75
         layer?.borderColor = resolvedCGColor(borderToken, for: self)
 
-        let text = isRecordingShortcut ? "Press shortcut…" : binding.displayString
+        let text = isRecordingShortcut ? L10n.tr("settings.shortcuts.press_shortcut") : binding.displayString
         let font: NSFont = isRecordingShortcut
             ? .systemFont(ofSize: 11.5, weight: .medium)
             : .monospacedSystemFont(ofSize: 12, weight: .medium)
@@ -812,13 +825,15 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
 
     private static let chunkIntervalOptions: [Double] = [6, 10, 15]
     private static let silenceThresholdOptions: [Double] = [5, 10, 12, 20, 30, 60]
-    private static let idleTimeoutOptions: [(title: String, seconds: Double)] = [
-        ("5 min", 300),
-        ("15 min", 900),
-        ("30 min", 1800),
-        ("60 min", 3600),
-        ("Never", 0),
-    ]
+    private static var idleTimeoutOptions: [(title: String, seconds: Double)] {
+        [
+            (L10n.tr("settings.engines.idle_minutes", 5), 300),
+            (L10n.tr("settings.engines.idle_minutes", 15), 900),
+            (L10n.tr("settings.engines.idle_minutes", 30), 1800),
+            (L10n.tr("settings.engines.idle_minutes", 60), 3600),
+            (L10n.tr("settings.engines.idle_never"), 0),
+        ]
+    }
 
     private let settings: AppSettings
     private let actions: SettingsActions
@@ -834,6 +849,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
     override var isWindowLoaded: Bool { didBuildWindow }
 
     // Shell views
+    private var sidebarTitleLabel: NSTextField?
     private var sidebarButtons: [SettingsSection: SettingsSidebarButton] = [:]
     private let searchField = NSSearchField()
     private var searchQuery = ""
@@ -844,12 +860,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
     private let detailStack = NSStackView()
 
     // Dynamic control references refreshed by update(state:)
+    private var appLanguagePopUp: NSPopUpButton?
     private var appearanceSegmented: NSSegmentedControl?
     private var floatingPillSwitch: NSSwitch?
     private var notifySilenceSwitch: NSSwitch?
     private var notifyNoteSavedSwitch: NSSwitch?
     private var screenPermissionBadge: SettingsBadgeView?
     private var appActivationObserver: NSObjectProtocol?
+    private var languageChangeObserver: NSObjectProtocol?
     var screenRecordingPermissionProvider: () -> Bool = { CGPreflightScreenCaptureAccess() }
     private var liveTranscriptSwitch: NSSwitch?
     private var silenceAlertSwitch: NSSwitch?
@@ -959,10 +977,20 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         ) { [weak self] _ in
             self?.refreshScreenPermissionBadge()
         }
+        languageChangeObserver = NotificationCenter.default.addObserver(
+            forName: .appLanguageDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshLocalizedUI()
+        }
     }
 
     deinit {
         if let observer = appActivationObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        if let observer = languageChangeObserver {
             NotificationCenter.default.removeObserver(observer)
         }
     }
@@ -979,7 +1007,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
             backing: .buffered,
             defer: false
         )
-        win.title = "Settings"
+        win.title = L10n.tr("settings.window.title")
         win.titleVisibility = .hidden
         win.titlebarAppearsTransparent = true
         win.isReleasedWhenClosed = false
@@ -1036,6 +1064,19 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         }
     }
 
+    func refreshLocalizedUI() {
+        guard isWindowLoaded else { return }
+        window?.title = L10n.tr("settings.window.title")
+        sidebarTitleLabel?.stringValue = L10n.tr("settings.window.title")
+        searchField.placeholderString = L10n.tr("settings.search.placeholder")
+        searchField.setAccessibilityLabel(L10n.tr("settings.search.placeholder"))
+        for button in sidebarButtons.values {
+            button.refreshLocalization()
+        }
+        updateSidebarSelection()
+        renderCurrentSection()
+    }
+
     func focusSearchField() {
         _ = window
         window?.makeFirstResponder(searchField)
@@ -1080,21 +1121,22 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         dragArea.translatesAutoresizingMaskIntoConstraints = false
 
         let sidebarTitle = makeSingleLineLabel(
-            "Settings",
+            L10n.tr("settings.window.title"),
             font: .systemFont(ofSize: 12, weight: .semibold),
             color: .secondaryLabelColor
         )
         sidebarTitle.translatesAutoresizingMaskIntoConstraints = false
+        sidebarTitleLabel = sidebarTitle
         dragArea.addSubview(sidebarTitle)
 
         searchField.translatesAutoresizingMaskIntoConstraints = false
-        searchField.placeholderString = "Search settings"
+        searchField.placeholderString = L10n.tr("settings.search.placeholder")
         searchField.sendsSearchStringImmediately = true
         searchField.sendsWholeSearchString = false
         searchField.delegate = self
         searchField.target = self
         searchField.action = #selector(handleSearchFieldAction(_:))
-        searchField.setAccessibilityLabel("Search settings")
+        searchField.setAccessibilityLabel(L10n.tr("settings.search.placeholder"))
 
         let navStack = NSStackView()
         navStack.orientation = .vertical
@@ -1293,6 +1335,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
     // MARK: - Section Rendering
 
     private func clearDynamicRefs() {
+        appLanguagePopUp = nil
         appearanceSegmented = nil
         floatingPillSwitch = nil
         notifySilenceSwitch = nil
@@ -1392,13 +1435,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
 
     private func renderSearchResults() {
         let results = SettingsSearchIndex.results(for: searchQuery)
-        headerTitleLabel.stringValue = "Search"
+        headerTitleLabel.stringValue = L10n.tr("settings.search.header")
         if results.isEmpty {
-            headerSubtitleLabel.stringValue = "No settings match “\(searchQuery)”."
+            headerSubtitleLabel.stringValue = L10n.tr("settings.search.no_results", searchQuery)
         } else if results.count == 1 {
-            headerSubtitleLabel.stringValue = "1 result for “\(searchQuery)”."
+            headerSubtitleLabel.stringValue = L10n.tr("settings.search.one_result", searchQuery)
         } else {
-            headerSubtitleLabel.stringValue = "\(results.count) results for “\(searchQuery)”."
+            headerSubtitleLabel.stringValue = L10n.tr("settings.search.many_results", results.count, searchQuery)
         }
 
         for view in detailStack.arrangedSubviews {
@@ -1409,7 +1452,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
 
         if results.isEmpty {
             let empty = makeSingleLineLabel(
-                "Try a setting name, section, or keyword such as folder, hotkey, or API key.",
+                L10n.tr("settings.search.empty_hint"),
                 font: .systemFont(ofSize: 12.5, weight: .regular),
                 color: .secondaryLabelColor
             )
@@ -1468,7 +1511,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
     // MARK: - General Section
 
     private func buildGeneralSection() -> [NSView] {
-        // Appearance + Launch card
+        // Appearance + App Language + Launch card
         let appearanceSeg = NSSegmentedControl(
             labels: AppAppearance.allCases.map(\.displayTitle),
             trackingMode: .selectOne,
@@ -1480,6 +1523,15 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         appearanceSeg.setContentHuggingPriority(.required, for: .horizontal)
         appearanceSegmented = appearanceSeg
 
+        let appLangPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+        appLangPopup.controlSize = .regular
+        appLangPopup.target = self
+        appLangPopup.action = #selector(handleAppLanguageChanged(_:))
+        appLangPopup.widthAnchor.constraint(greaterThanOrEqualToConstant: 170).isActive = true
+        appLangPopup.setContentHuggingPriority(.required, for: .horizontal)
+        appLanguagePopUp = appLangPopup
+        populateAppLanguagePopUp(appLangPopup)
+
         let launchSupported = AppSettings.isLaunchAtLoginSupported
         let launchSwitch = makeSwitch(
             isOn: launchSupported && AppSettings.isLaunchAtLoginEnabled,
@@ -1487,8 +1539,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         )
         launchSwitch.isEnabled = launchSupported
         let launchSubtitle = launchSupported
-            ? "Automatically open Wondernotes when you sign in."
-            : "Available when running as a packaged .app bundle."
+            ? L10n.tr("settings.general.launch_at_login.subtitle")
+            : L10n.tr("settings.general.launch_at_login.bundle_only")
 
         let pillSwitch = makeSwitch(
             isOn: settings.showFloatingPillOnLaunch,
@@ -1498,18 +1550,23 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
 
         let mainCard = makeCard(rows: [
             makeRow(
-                title: "Appearance",
-                subtitle: "Light, dark, or match your Mac.",
+                title: L10n.tr("settings.general.appearance.title"),
+                subtitle: L10n.tr("settings.general.appearance.subtitle"),
                 control: appearanceSeg
             ),
             makeRow(
-                title: "Launch at Login",
+                title: L10n.tr("settings.general.app_language.title"),
+                subtitle: L10n.tr("settings.general.app_language.subtitle"),
+                control: appLangPopup
+            ),
+            makeRow(
+                title: L10n.tr("settings.general.launch_at_login.title"),
                 subtitle: launchSubtitle,
                 control: launchSwitch
             ),
             makeRow(
-                title: "Show Floating Mini-Pill on launch",
-                subtitle: "Keep the compact recording pill visible when the app opens.",
+                title: L10n.tr("settings.general.floating_pill.title"),
+                subtitle: L10n.tr("settings.general.floating_pill.subtitle"),
                 control: pillSwitch
             ),
         ])
@@ -1527,13 +1584,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         notifyNoteSavedSwitch = savedNotifySwitch
         let notificationsCard = makeCard(rows: [
             makeRow(
-                title: "Silence detected notifications",
-                subtitle: "Alert when playback audio stays silent during recording.",
+                title: L10n.tr("settings.general.notify_silence.title"),
+                subtitle: L10n.tr("settings.general.notify_silence.subtitle"),
                 control: silenceNotifySwitch
             ),
             makeRow(
-                title: "Note saved notifications",
-                subtitle: "Confirm when a generated note is saved.",
+                title: L10n.tr("settings.general.notify_saved.title"),
+                subtitle: L10n.tr("settings.general.notify_saved.subtitle"),
                 control: savedNotifySwitch
             ),
         ])
@@ -1547,7 +1604,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         screenPermissionBadge = permissionBadge
         refreshScreenPermissionBadge()
         let openSettingsBtn = makeActionButton(
-            title: "Open System Settings",
+            title: L10n.tr("settings.general.open_system_settings"),
             action: #selector(handleOpenScreenRecordingSettings)
         )
         let permissionControls = NSStackView(views: [permissionBadge, openSettingsBtn])
@@ -1557,17 +1614,17 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         permissionControls.translatesAutoresizingMaskIntoConstraints = false
         let permissionsCard = makeCard(rows: [
             makeRow(
-                title: "Screen & System Audio Recording",
-                subtitle: "Captures Mac playback audio only — never your screen or microphone.",
+                title: L10n.tr("settings.general.screen_permission.title"),
+                subtitle: L10n.tr("settings.general.screen_permission.subtitle"),
                 control: permissionControls
             ),
         ])
 
         return [
             mainCard,
-            makeSectionCaption("NOTIFICATIONS"),
+            makeSectionCaption(L10n.tr("settings.caption.notifications")),
             notificationsCard,
-            makeSectionCaption("PERMISSIONS"),
+            makeSectionCaption(L10n.tr("settings.caption.permissions")),
             permissionsCard,
         ]
     }
@@ -1586,8 +1643,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
 
         let languageCard = makeCard(rows: [
             makeRow(
-                title: "Default transcription language",
-                subtitle: "Used when starting new recordings and generating notes.",
+                title: L10n.tr("settings.recording.default_language.title"),
+                subtitle: L10n.tr("settings.recording.default_language.subtitle"),
                 control: langPopup
             ),
         ])
@@ -1613,13 +1670,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
 
         let liveCard = makeCard(rows: [
             makeRow(
-                title: "Live transcript while recording",
-                subtitle: "Periodically transcribe audio chunks into the side drawer.",
+                title: L10n.tr("settings.recording.live_transcript.title"),
+                subtitle: L10n.tr("settings.recording.live_transcript.subtitle"),
                 control: liveSwitch
             ),
             makeRow(
-                title: "Chunk interval",
-                subtitle: "How often live caption segments are transcribed.",
+                title: L10n.tr("settings.recording.chunk_interval.title"),
+                subtitle: L10n.tr("settings.recording.chunk_interval.subtitle"),
                 control: chunkPopup
             ),
         ])
@@ -1651,27 +1708,27 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
 
         let detectionCard = makeCard(rows: [
             makeRow(
-                title: "Silence alert",
-                subtitle: "Warn if no playback audio is detected while recording.",
+                title: L10n.tr("settings.recording.silence_alert.title"),
+                subtitle: L10n.tr("settings.recording.silence_alert.subtitle"),
                 control: silenceSwitch
             ),
             makeRow(
-                title: "Silence threshold",
-                subtitle: "Seconds of quiet audio before showing a warning.",
+                title: L10n.tr("settings.recording.silence_threshold.title"),
+                subtitle: L10n.tr("settings.recording.silence_threshold.subtitle"),
                 control: thresholdPopup
             ),
             makeRow(
-                title: "Open Summary inspector by default",
-                subtitle: "Show the summary pane automatically on launch.",
+                title: L10n.tr("settings.recording.summary_default.title"),
+                subtitle: L10n.tr("settings.recording.summary_default.subtitle"),
                 control: summarySwitch
             ),
         ])
 
         return [
             languageCard,
-            makeSectionCaption("LIVE CAPTIONS"),
+            makeSectionCaption(L10n.tr("settings.caption.live_captions")),
             liveCard,
-            makeSectionCaption("MONITORING & LAYOUT"),
+            makeSectionCaption(L10n.tr("settings.caption.monitoring_layout")),
             detectionCard,
         ]
     }
@@ -1697,9 +1754,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         hintLabel.maximumNumberOfLines = 3
         notesFolderHintLabel = hintLabel
 
-        let chooseBtn = makeActionButton(title: "Choose Folder…", action: #selector(handleChooseVaultFolder))
-        let revealBtn = makeActionButton(title: "Reveal", action: #selector(handleRevealVaultFolder))
-        let resetBtn = makeActionButton(title: "Reset", action: #selector(handleResetVaultFolder))
+        let chooseBtn = makeActionButton(title: L10n.tr("settings.notes.choose_folder"), action: #selector(handleChooseVaultFolder))
+        let revealBtn = makeActionButton(title: L10n.tr("common.reveal"), action: #selector(handleRevealVaultFolder))
+        let resetBtn = makeActionButton(title: L10n.tr("common.reset"), action: #selector(handleResetVaultFolder))
 
         let vaultButtonStack = NSStackView(views: [chooseBtn, revealBtn, resetBtn])
         vaultButtonStack.orientation = .horizontal
@@ -1709,12 +1766,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
 
         let vaultRows: [NSView] = [
             makeVerticalBlockRow(
-                title: "Notes Folder",
+                title: L10n.tr("settings.notes.folder.title"),
                 subtitleView: pathLabel,
                 trailingView: vaultButtonStack
             ),
             makeVerticalBlockRow(
-                title: "Cloud desktop folders",
+                title: L10n.tr("settings.notes.cloud_folders.title"),
                 subtitleView: hintLabel,
                 trailingView: makeCloudFolderButtons()
             ),
@@ -1739,9 +1796,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         obsidianHint.maximumNumberOfLines = 3
         obsidianVaultHintLabel = obsidianHint
 
-        let chooseVaultBtn = makeActionButton(title: "Choose Vault…", action: #selector(handleChooseObsidianVault))
-        let revealVaultBtn = makeActionButton(title: "Reveal", action: #selector(handleRevealObsidianVault))
-        let useVaultBtn = makeActionButton(title: "Save Notes Here", action: #selector(handleUseObsidianVaultForNotes))
+        let chooseVaultBtn = makeActionButton(title: L10n.tr("settings.notes.choose_vault"), action: #selector(handleChooseObsidianVault))
+        let revealVaultBtn = makeActionButton(title: L10n.tr("common.reveal"), action: #selector(handleRevealObsidianVault))
+        let useVaultBtn = makeActionButton(title: L10n.tr("settings.notes.save_notes_here"), action: #selector(handleUseObsidianVaultForNotes))
         let hasVault = !settings.chosenObsidianVaultPath.isEmpty
         revealVaultBtn.isEnabled = hasVault
         useVaultBtn.isEnabled = hasVault
@@ -1756,7 +1813,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         let detectedVaults = NotesDestination.detectedObsidianVaults()
         var obsidianRows: [NSView] = [
             makeVerticalBlockRow(
-                title: "Obsidian vault",
+                title: L10n.tr("settings.notes.obsidian_vault.title"),
                 subtitleView: obsidianPathLabel,
                 trailingView: vaultButtons
             ),
@@ -1764,7 +1821,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         if detectedVaults.isEmpty {
             obsidianRows.append(
                 makeVerticalBlockRow(
-                    title: "Open in Obsidian",
+                    title: L10n.tr("settings.notes.open_in_obsidian"),
                     subtitleView: obsidianHint,
                     trailingView: NSView()
                 )
@@ -1772,7 +1829,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         } else {
             obsidianRows.append(
                 makeVerticalBlockRow(
-                    title: "Detected vaults",
+                    title: L10n.tr("settings.notes.detected_vaults"),
                     subtitleView: obsidianHint,
                     trailingView: makeDetectedVaultButtons(detectedVaults)
                 )
@@ -1791,19 +1848,19 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         populateTemplatePopUp(tmplPopup)
 
         let openTemplatesBtn = makeActionButton(
-            title: "Open Templates Folder…",
+            title: L10n.tr("common.open_templates_folder"),
             action: #selector(handleOpenTemplatesFolder)
         )
 
         let templateCard = makeCard(rows: [
             makeRow(
-                title: "Default Note Template",
-                subtitle: "Default format for new summaries.",
+                title: L10n.tr("settings.notes.default_template.title"),
+                subtitle: L10n.tr("settings.notes.default_template.subtitle"),
                 control: tmplPopup
             ),
             makeRow(
-                title: "Custom Templates",
-                subtitle: "Edit or add Markdown templates on disk.",
+                title: L10n.tr("settings.notes.custom_templates.title"),
+                subtitle: L10n.tr("settings.notes.custom_templates.subtitle"),
                 control: openTemplatesBtn
             ),
         ])
@@ -1817,7 +1874,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         recordingsStatsLabel = statsLabel
 
         let revealRecordingsBtn = makeActionButton(
-            title: "Reveal in Finder",
+            title: L10n.tr("common.reveal_in_finder"),
             action: #selector(handleRevealRecordingsFolder)
         )
 
@@ -1837,7 +1894,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         cleanupPolicyPopUp = policyPopup
 
         let trashBtn = makeActionButton(
-            title: "Move to Trash…",
+            title: L10n.tr("common.move_to_trash_ellipsis"),
             action: #selector(handleMoveRecordingsToTrash)
         )
         trashBtn.contentTintColor = MainWindowTheme.stateRecording
@@ -1850,46 +1907,46 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         cleanupTrailing.setContentHuggingPriority(.required, for: .horizontal)
 
         let cleanupSubtitle = makeSingleLineLabel(
-            "Any active recording is always skipped automatically.",
+            L10n.tr("settings.notes.cleanup_policy.subtitle"),
             font: .systemFont(ofSize: 11.5, weight: .regular),
             color: .secondaryLabelColor
         )
 
         let recordingsCard = makeCard(rows: [
             makeRowWithSubtitleView(
-                title: "Saved Audio & Transcripts",
+                title: L10n.tr("settings.notes.saved_audio.title"),
                 subtitleView: statsLabel,
                 control: revealRecordingsBtn
             ),
             makeVerticalBlockRow(
-                title: "Cleanup Policy",
+                title: L10n.tr("settings.notes.cleanup_policy.title"),
                 subtitleView: cleanupSubtitle,
                 trailingView: cleanupTrailing
             ),
         ])
 
         let customizeToolbarButton = makeActionButton(
-            title: "Customize…",
+            title: L10n.tr("settings.notes.customize"),
             action: #selector(handleOpenEditingToolbarSection)
         )
 
         let editorCard = makeCard(rows: [
             makeRow(
-                title: "Editing Toolbar",
-                subtitle: "Position, floating selection behavior, highlight color, and visible groups.",
+                title: L10n.tr("settings.section.editing_toolbar"),
+                subtitle: L10n.tr("settings.notes.editing_toolbar.subtitle"),
                 control: customizeToolbarButton
             ),
         ])
 
         return [
             vaultCard,
-            makeSectionCaption("OBSIDIAN"),
+            makeSectionCaption(L10n.tr("settings.caption.obsidian")),
             obsidianCard,
-            makeSectionCaption("EDITOR"),
+            makeSectionCaption(L10n.tr("settings.caption.editor")),
             editorCard,
-            makeSectionCaption("TEMPLATES"),
+            makeSectionCaption(L10n.tr("settings.caption.templates")),
             templateCard,
-            makeSectionCaption("LOCAL RECORDINGS"),
+            makeSectionCaption(L10n.tr("settings.caption.local_recordings")),
             recordingsCard,
         ]
     }
@@ -1946,28 +2003,28 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
 
         let behaviorCard = makeCard(rows: [
             makeRowWithSubtitleView(
-                title: "Toolbar Position",
+                title: L10n.tr("settings.toolbar.position.title"),
                 subtitleView: modeSubtitle,
                 control: modeSeg
             ),
             makeRow(
-                title: "Also show floating bar on selection",
-                subtitle: "Show the floating selection pill when highlighting text even while Top Bar is pinned.",
+                title: L10n.tr("settings.toolbar.floating_on_selection.title"),
+                subtitle: L10n.tr("settings.toolbar.floating_on_selection.subtitle"),
                 control: floatingInTopSwitch
             ),
             makeRow(
-                title: "Default Highlight Color",
-                subtitle: "Color used by ⌘⇧H and the highlight indicator on the toolbar.",
+                title: L10n.tr("settings.toolbar.default_highlight.title"),
+                subtitle: L10n.tr("settings.toolbar.default_highlight.subtitle"),
                 control: highlightPopUp
             ),
         ])
 
         let groupSpecs: [(tag: Int, title: String, subtitle: String)] = [
-            (0, "Undo & Redo", "Undo and redo buttons."),
-            (1, "Headings (H1–H6)", "Heading level menu for paragraphs and H1–H6."),
-            (2, "Inline Formatting", "Bold, italic, strikethrough, inline code, and highlight."),
-            (3, "Lists & Indentation", "Bullet list, numbered list, task checklist, indent, and outdent."),
-            (4, "Blocks & Insert", "Blockquote, callouts, links, code/math blocks, tables, wikilinks, and timestamps."),
+            (0, L10n.tr("settings.toolbar.group.undo_redo.title"), L10n.tr("settings.toolbar.group.undo_redo.subtitle")),
+            (1, L10n.tr("settings.toolbar.group.headings.title"), L10n.tr("settings.toolbar.group.headings.subtitle")),
+            (2, L10n.tr("settings.toolbar.group.inline.title"), L10n.tr("settings.toolbar.group.inline.subtitle")),
+            (3, L10n.tr("settings.toolbar.group.lists.title"), L10n.tr("settings.toolbar.group.lists.subtitle")),
+            (4, L10n.tr("settings.toolbar.group.blocks.title"), L10n.tr("settings.toolbar.group.blocks.subtitle")),
         ]
 
         var groupRows: [NSView] = []
@@ -1980,13 +2037,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         let groupsCard = makeCard(rows: groupRows)
 
         let resetBtn = makeActionButton(
-            title: "Reset to Defaults",
+            title: L10n.tr("settings.shortcuts.reset_defaults"),
             action: #selector(handleResetEditingToolbarPreferences)
         )
         let defaultsCard = makeCard(rows: [
             makeRow(
-                title: "Reset Editing Toolbar",
-                subtitle: "Restore Top Bar mode, default yellow highlight, and all visible tool groups.",
+                title: L10n.tr("settings.toolbar.reset.title"),
+                subtitle: L10n.tr("settings.toolbar.reset.subtitle"),
                 control: resetBtn
             ),
         ])
@@ -1994,11 +2051,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         syncEditingToolbarControls()
 
         return [
-            makeSectionCaption("POSITION & BEHAVIOR"),
+            makeSectionCaption(L10n.tr("settings.caption.position_behavior")),
             behaviorCard,
-            makeSectionCaption("VISIBLE TOP BAR GROUPS"),
+            makeSectionCaption(L10n.tr("settings.caption.visible_toolbar_groups")),
             groupsCard,
-            makeSectionCaption("DEFAULTS"),
+            makeSectionCaption(L10n.tr("settings.caption.defaults")),
             defaultsCard,
         ]
     }
@@ -2311,22 +2368,22 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         let hotKeyRows: [NSView] = [
             makeHotKeyRow(
                 slot: .scratchpad,
-                title: "Floating Scratchpad",
-                subtitle: "Quick capture from any app",
+                title: L10n.tr("settings.shortcuts.floating_scratchpad.title"),
+                subtitle: L10n.tr("settings.shortcuts.floating_scratchpad.subtitle"),
                 binding: settings.scratchpadHotKey,
                 conflict: conflicts.scratchpadConflict
             ),
             makeHotKeyRow(
                 slot: .pause,
-                title: "Pause / Resume",
-                subtitle: "Active while recording",
+                title: L10n.tr("settings.shortcuts.pause_resume.title"),
+                subtitle: L10n.tr("settings.shortcuts.active_while_recording"),
                 binding: settings.pauseHotKey,
                 conflict: conflicts.pauseConflict
             ),
             makeHotKeyRow(
                 slot: .stop,
-                title: "Stop recording",
-                subtitle: "Active while recording",
+                title: L10n.tr("settings.shortcuts.stop_recording.title"),
+                subtitle: L10n.tr("settings.shortcuts.active_while_recording"),
                 binding: settings.stopHotKey,
                 conflict: conflicts.stopConflict
             ),
@@ -2343,7 +2400,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         shortcutWarningLabel = warningLabel
 
         let resetBtn = makeActionButton(
-            title: "Reset to Defaults",
+            title: L10n.tr("settings.shortcuts.reset_defaults"),
             action: #selector(handleResetHotKeys)
         )
 
@@ -2356,17 +2413,17 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         footerRow.addArrangedSubview(resetBtn)
 
         let inAppShortcuts: [(title: String, keys: String)] = [
-            ("New Lecture", "⌘N"),
-            ("Export Notes, Summary & Transcript", "⇧⌘E"),
-            ("Find in Spaces", "⌘F"),
-            ("Toggle Spaces Sidebar", "⌘S"),
-            ("Toggle Summary Inspector", "⌥⌘T"),
-            ("Pause / Resume", "⌘⇧P"),
-            ("Stop recording", "⌘⇧S"),
-            ("Insert timestamp", "⌘T"),
-            ("Settings", "⌘,"),
-            ("Hide window", "⌘W"),
-            ("Quit", "⌘Q"),
+            (L10n.tr("menu.file.new_lecture"), "⌘N"),
+            (L10n.tr("settings.shortcuts.in_app.export"), "⇧⌘E"),
+            (L10n.tr("settings.shortcuts.in_app.find"), "⌘F"),
+            (L10n.tr("menu.view.toggle_sidebar"), "⌘S"),
+            (L10n.tr("menu.view.toggle_summary"), "⌥⌘T"),
+            (L10n.tr("settings.shortcuts.pause_resume.title"), "⌘⇧P"),
+            (L10n.tr("settings.shortcuts.stop_recording.title"), "⌘⇧S"),
+            (L10n.tr("settings.shortcuts.in_app.insert_timestamp"), "⌘T"),
+            (L10n.tr("settings.window.title"), "⌘,"),
+            (L10n.tr("settings.shortcuts.in_app.hide_window"), "⌘W"),
+            (L10n.tr("settings.shortcuts.in_app.quit"), "⌘Q"),
         ]
 
         let inAppRows = inAppShortcuts.map { item -> NSView in
@@ -2382,17 +2439,17 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         let inAppCard = makeCard(rows: inAppRows)
 
         let markdownShortcuts: [(title: String, keys: String)] = [
-            ("Toggle Live Preview / Source Mode", "⌘⇧M"),
-            ("Bold", "⌘B"),
-            ("Italic", "⌘I"),
-            ("Inline Code", "⌘E / ⌘`"),
-            ("Highlight", "⌘⇧H"),
-            ("Strikethrough", "⌘⇧X"),
-            ("Insert Link", "⌘K"),
-            ("Toggle Task Checkbox", "⌘L"),
-            ("Delete Current Line", "⌘⇧K"),
-            ("Move Line Up / Down", "⌥↑ / ⌥↓"),
-            ("Slash Commands / Wikilinks", "/ · [["),
+            (L10n.tr("settings.shortcuts.md.toggle_mode"), "⌘⇧M"),
+            (L10n.tr("settings.shortcuts.md.bold"), "⌘B"),
+            (L10n.tr("settings.shortcuts.md.italic"), "⌘I"),
+            (L10n.tr("settings.shortcuts.md.inline_code"), "⌘E / ⌘`"),
+            (L10n.tr("settings.shortcuts.md.highlight"), "⌘⇧H"),
+            (L10n.tr("settings.shortcuts.md.strikethrough"), "⌘⇧X"),
+            (L10n.tr("settings.shortcuts.md.insert_link"), "⌘K"),
+            (L10n.tr("settings.shortcuts.md.toggle_task"), "⌘L"),
+            (L10n.tr("settings.shortcuts.md.delete_line"), "⌘⇧K"),
+            (L10n.tr("settings.shortcuts.md.move_line"), "⌥↑ / ⌥↓"),
+            (L10n.tr("settings.shortcuts.md.slash_wikilinks"), "/ · [["),
         ]
 
         let markdownRows = markdownShortcuts.map { item -> NSView in
@@ -2410,9 +2467,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         return [
             globalCard,
             footerRow,
-            makeSectionCaption("IN-APP SHORTCUTS"),
+            makeSectionCaption(L10n.tr("settings.caption.in_app_shortcuts")),
             inAppCard,
-            makeSectionCaption("MARKDOWN EDITOR"),
+            makeSectionCaption(L10n.tr("settings.caption.markdown_editor")),
             markdownCard,
         ]
     }
@@ -2498,7 +2555,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         )
         engineStatusSubtitleLabel = captionLabel
 
-        let stopBtn = makeActionButton(title: "Stop Servers", action: #selector(handleStopServers))
+        let stopBtn = makeActionButton(title: L10n.tr("settings.engines.stop_servers"), action: #selector(handleStopServers))
         stopBtn.isEnabled = (currentState?.engineState.canStopServers ?? false)
             && !(currentState?.engineState.isStopping ?? false)
         engineStopButton = stopBtn
@@ -2531,13 +2588,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
 
         let behaviorCard = makeCard(rows: [
             makeRow(
-                title: "Stop servers on quit",
-                subtitle: "Free memory by shutting down local engines when quitting.",
+                title: L10n.tr("settings.engines.stop_on_quit.title"),
+                subtitle: L10n.tr("settings.engines.stop_on_quit.subtitle"),
                 control: quitSwitch
             ),
             makeRow(
-                title: "Idle Auto-Stop",
-                subtitle: "Automatically stop unused servers after a quiet period.",
+                title: L10n.tr("settings.engines.idle_auto_stop.title"),
+                subtitle: L10n.tr("settings.engines.idle_auto_stop.subtitle"),
                 control: idlePopup
             ),
         ])
@@ -2566,14 +2623,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         rebuildPerLanguageModelRows(in: langModelsContainer)
 
         let manageLangsBtn = makeActionButton(
-            title: "Add / Manage Languages…",
+            title: L10n.tr("settings.engines.manage_languages"),
             action: #selector(handleOpenManageLanguages)
         )
         let langHeaderBar = NSStackView()
         langHeaderBar.orientation = .horizontal
         langHeaderBar.alignment = .centerY
         langHeaderBar.translatesAutoresizingMaskIntoConstraints = false
-        langHeaderBar.addArrangedSubview(makeSectionCaption("PER-LANGUAGE ASR MODELS"))
+        langHeaderBar.addArrangedSubview(makeSectionCaption(L10n.tr("settings.caption.per_language_asr")))
         langHeaderBar.addArrangedSubview(NSView())
         langHeaderBar.addArrangedSubview(manageLangsBtn)
 
@@ -2596,13 +2653,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
 
         let livePreviewCard = makeCard(rows: [
             makeRow(
-                title: "Use fast local model for live preview",
-                subtitle: "Keeps live captions snappy when using heavy or cloud final models.",
+                title: L10n.tr("settings.engines.fast_live.title"),
+                subtitle: L10n.tr("settings.engines.fast_live.subtitle"),
                 control: liveSwitch
             ),
             makeRow(
-                title: "Preferred fast model",
-                subtitle: "Used during recording when fast preview is enabled.",
+                title: L10n.tr("settings.engines.fast_model.title"),
+                subtitle: L10n.tr("settings.engines.fast_model.subtitle"),
                 control: livePopup
             ),
         ])
@@ -2612,9 +2669,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         localModelsHeaderBar.orientation = .horizontal
         localModelsHeaderBar.alignment = .centerY
         localModelsHeaderBar.translatesAutoresizingMaskIntoConstraints = false
-        let addHFButton = makeActionButton(title: "Add from Hugging Face…", action: #selector(handleOpenAddHuggingFaceModel))
+        let addHFButton = makeActionButton(title: L10n.tr("settings.engines.add_hf"), action: #selector(handleOpenAddHuggingFaceModel))
         addHFButton.controlSize = .small
-        localModelsHeaderBar.addArrangedSubview(makeSectionCaption("LOCAL MODELS"))
+        localModelsHeaderBar.addArrangedSubview(makeSectionCaption(L10n.tr("settings.caption.local_models")))
         localModelsHeaderBar.addArrangedSubview(NSView())
         localModelsHeaderBar.addArrangedSubview(addHFButton)
 
@@ -2645,17 +2702,17 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         let cloudCard = makeCard(rows: cloudRows)
 
         return [
-            makeSectionCaption("ACTIVE LOCAL ENGINE"),
+            makeSectionCaption(L10n.tr("settings.caption.active_local_engine")),
             serverCard,
             stopBar,
             behaviorCard,
             langHeaderBar,
             langModelsCard,
-            makeSectionCaption("LIVE PREVIEW"),
+            makeSectionCaption(L10n.tr("settings.caption.live_preview")),
             livePreviewCard,
             localModelsHeaderBar,
             localModelsCard,
-            makeSectionCaption("CLOUD API KEYS (BYOK)"),
+            makeSectionCaption(L10n.tr("settings.caption.cloud_api_keys")),
             cloudCard,
         ]
     }
@@ -2670,14 +2727,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         if runningServers.isEmpty {
             let dot = SettingsStatusDotView(diameter: 8, color: .tertiaryLabelColor)
             let badge = SettingsBadgeView(
-                text: "Idle",
+                text: L10n.tr("settings.engines.badge.idle"),
                 background: MainWindowTheme.bgChip,
                 foreground: .secondaryLabelColor
             )
             let row = makeRowWithLeadingDot(
                 dot: dot,
-                title: "No local server running — loads on demand",
-                subtitle: "Local engines start automatically when transcribing and auto-stop when idle.",
+                title: L10n.tr("settings.engines.idle_title"),
+                subtitle: L10n.tr("settings.engines.idle_subtitle"),
                 control: badge
             )
             container.addArrangedSubview(row)
@@ -2694,9 +2751,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
             }
 
             let dot = SettingsStatusDotView(diameter: 8, color: MainWindowTheme.stateSaved)
-            let subtitle = "Running · port \(server.port) · \(Self.formatRAM(rssMB: server.rssMB))"
+            let subtitle = L10n.tr("settings.engines.running_subtitle", server.port, Self.formatRAM(rssMB: server.rssMB))
             let badge = SettingsBadgeView(
-                text: "Running",
+                text: L10n.tr("settings.engines.badge.running"),
                 background: MainWindowTheme.stateSaved.withAlphaComponent(0.16),
                 foreground: MainWindowTheme.stateSaved
             )
@@ -2774,7 +2831,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
             let progressLabel = makeSingleLineLabel("", font: .systemFont(ofSize: 11), color: .secondaryLabelColor)
             progressLabel.lineBreakMode = .byTruncatingMiddle
 
-            let cancelButton = makeActionButton(title: "Cancel", action: #selector(handleCancelModelDownloadClicked(_:)))
+            let cancelButton = makeActionButton(title: L10n.tr("common.cancel"), action: #selector(handleCancelModelDownloadClicked(_:)))
             cancelButton.controlSize = .small
             cancelButton.setContentHuggingPriority(.required, for: .horizontal)
 
@@ -3085,16 +3142,16 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         textStack.addArrangedSubview(errorLabel)
 
         let badge = SettingsBadgeView(
-            text: "Installed",
+            text: L10n.tr("settings.engines.badge.installed"),
             background: MainWindowTheme.stateSaved.withAlphaComponent(0.16),
             foreground: MainWindowTheme.stateSaved
         )
 
-        let downloadButton = makeActionButton(title: "Download", action: #selector(handleDownloadModelClicked(_:)))
+        let downloadButton = makeActionButton(title: L10n.tr("common.download"), action: #selector(handleDownloadModelClicked(_:)))
         downloadButton.identifier = NSUserInterfaceItemIdentifier(model.id)
         downloadButton.controlSize = .small
 
-        let cancelButton = makeActionButton(title: "Cancel", action: #selector(handleCancelModelDownloadClicked(_:)))
+        let cancelButton = makeActionButton(title: L10n.tr("common.cancel"), action: #selector(handleCancelModelDownloadClicked(_:)))
         cancelButton.identifier = NSUserInterfaceItemIdentifier(model.id)
         cancelButton.controlSize = .small
 
@@ -3186,7 +3243,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
             views.errorLabel.stringValue = message
             views.badge.isHidden = true
             views.downloadButton.isHidden = !model.downloadable
-            views.downloadButton.title = "Retry"
+            views.downloadButton.title = L10n.tr("common.retry")
             views.cancelButton.isHidden = true
             views.deleteButton.isHidden = true
 
@@ -3198,7 +3255,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
                 let sizeStr = ByteCountFormatter.string(fromByteCount: bytes > 0 ? bytes : model.diskSizeBytes, countStyle: .file)
                 views.badge.isHidden = false
                 views.badge.update(
-                    text: "Installed (\(sizeStr))",
+                    text: L10n.tr("settings.engines.badge.installed_size", sizeStr),
                     background: MainWindowTheme.stateSaved.withAlphaComponent(0.16),
                     foreground: MainWindowTheme.stateSaved
                 )
@@ -3209,13 +3266,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
             } else if model.downloadable {
                 views.badge.isHidden = true
                 views.downloadButton.isHidden = false
-                views.downloadButton.title = "Download"
+                views.downloadButton.title = L10n.tr("common.download")
                 views.cancelButton.isHidden = true
                 views.deleteButton.isHidden = true
             } else {
                 views.badge.isHidden = false
                 views.badge.update(
-                    text: "Missing",
+                    text: L10n.tr("settings.engines.badge.missing"),
                     background: MainWindowTheme.stateWarning.withAlphaComponent(0.16),
                     foreground: MainWindowTheme.stateWarning
                 )
@@ -3297,15 +3354,15 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         keyField.translatesAutoresizingMaskIntoConstraints = false
         keyField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let saveBtn = makeActionButton(title: "Save", action: #selector(handleSaveCloudKeyClicked(_:)))
+        let saveBtn = makeActionButton(title: L10n.tr("common.save"), action: #selector(handleSaveCloudKeyClicked(_:)))
         saveBtn.identifier = NSUserInterfaceItemIdentifier(provider.rawValue)
         saveBtn.controlSize = .small
 
-        let clearBtn = makeActionButton(title: "Clear", action: #selector(handleDeleteCloudKeyClicked(_:)))
+        let clearBtn = makeActionButton(title: L10n.tr("common.clear"), action: #selector(handleDeleteCloudKeyClicked(_:)))
         clearBtn.identifier = NSUserInterfaceItemIdentifier(provider.rawValue)
         clearBtn.controlSize = .small
 
-        let testBtn = makeActionButton(title: "Test", action: #selector(handleTestCloudKeyClicked(_:)))
+        let testBtn = makeActionButton(title: L10n.tr("common.test"), action: #selector(handleTestCloudKeyClicked(_:)))
         testBtn.identifier = NSUserInterfaceItemIdentifier(provider.rawValue)
         testBtn.controlSize = .small
 
@@ -3355,14 +3412,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         let hasKey = configured.contains(views.provider)
         if hasKey {
             views.statusBadge.update(
-                text: "Saved in Keychain",
+                text: L10n.tr("settings.engines.keychain.saved"),
                 background: MainWindowTheme.stateSaved.withAlphaComponent(0.16),
                 foreground: MainWindowTheme.stateSaved
             )
             views.clearButton.isEnabled = true
         } else {
             views.statusBadge.update(
-                text: "Not configured",
+                text: L10n.tr("settings.engines.keychain.not_configured"),
                 background: MainWindowTheme.bgChip,
                 foreground: .secondaryLabelColor
             )
@@ -3390,19 +3447,19 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
             backing: .buffered,
             defer: false
         )
-        sheet.title = "Manage Languages"
+        sheet.title = L10n.tr("settings.manage_languages.title")
 
         let root = NSView(frame: sheet.contentRect(forFrameRect: sheet.frame))
         root.translatesAutoresizingMaskIntoConstraints = true
         sheet.contentView = root
 
         let heading = makeSingleLineLabel(
-            "Select languages to show in the picker",
+            L10n.tr("settings.manage_languages.heading"),
             font: .systemFont(ofSize: 14, weight: .semibold),
             color: .labelColor
         )
         let subheading = makeSingleLineLabel(
-            "Keep at least one language selected.",
+            L10n.tr("settings.manage_languages.subheading"),
             font: .systemFont(ofSize: 12, weight: .regular),
             color: .secondaryLabelColor
         )
@@ -3461,9 +3518,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         warningLabel.isHidden = true
         manageLanguagesWarningLabel = warningLabel
 
-        let cancelBtn = makeActionButton(title: "Cancel", action: #selector(handleCancelManageLanguages))
+        let cancelBtn = makeActionButton(title: L10n.tr("common.cancel"), action: #selector(handleCancelManageLanguages))
         cancelBtn.keyEquivalent = "\u{1b}"
-        let saveBtn = makeActionButton(title: "Save", action: #selector(handleSaveManageLanguages))
+        let saveBtn = makeActionButton(title: L10n.tr("common.save"), action: #selector(handleSaveManageLanguages))
         saveBtn.keyEquivalent = "\r"
 
         let footer = NSStackView(views: [warningLabel, NSView(), cancelBtn, saveBtn])
@@ -3517,6 +3574,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
     // MARK: - State Application
 
     private func applyState(_ state: SettingsViewState) {
+        if let appLangPopup = appLanguagePopUp {
+            populateAppLanguagePopUp(appLangPopup)
+        }
         if let appearanceSeg = appearanceSegmented {
             appearanceSeg.selectedSegment = AppAppearance.allCases.firstIndex(of: settings.appearance) ?? 0
         }
@@ -3573,7 +3633,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
             populateEngineRows(in: container, state: state.engineState)
         }
         if let stopBtn = engineStopButton {
-            stopBtn.title = state.engineState.isStopping ? "Stopping…" : "Stop Servers"
+            stopBtn.title = state.engineState.isStopping ? L10n.tr("common.stopping") : L10n.tr("settings.engines.stop_servers")
             stopBtn.isEnabled = state.engineState.canStopServers && !state.engineState.isStopping
         }
         if let caption = engineStatusSubtitleLabel {
@@ -3677,6 +3737,21 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
     }
 
     // MARK: - PopUp Population Helpers
+
+    private func populateAppLanguagePopUp(_ popup: NSPopUpButton) {
+        popup.removeAllItems()
+        let selected = settings.appLanguage
+        var selectedIndex = 0
+        for (idx, language) in AppLanguage.allCases.enumerated() {
+            let item = NSMenuItem(title: language.nativeName, action: nil, keyEquivalent: "")
+            item.representedObject = language.rawValue
+            popup.menu?.addItem(item)
+            if language == selected {
+                selectedIndex = idx
+            }
+        }
+        popup.selectItem(at: selectedIndex)
+    }
 
     private func populateLanguagePopUp(_ popup: NSPopUpButton) {
         popup.removeAllItems()
@@ -3989,8 +4064,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
     // MARK: - Formatting Helpers
 
     private func formatStorageStats(_ stats: RecordingsStorageStats) -> String {
-        let noun = stats.fileCount == 1 ? "file" : "files"
-        return "\(stats.fileCount) \(noun) · \(stats.formattedSize)"
+        if stats.fileCount == 1 {
+            return L10n.tr("settings.notes.storage_stats.one", stats.fileCount, stats.formattedSize)
+        }
+        return L10n.tr("settings.notes.storage_stats.many", stats.fileCount, stats.formattedSize)
     }
 
     private func engineCaptionText(for state: EnginePopoverState?) -> String {
@@ -3998,20 +4075,20 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
             return msg
         }
         if state?.isStopping == true {
-            return "Stopping servers…"
+            return L10n.tr("engine.stopping_servers")
         }
         let runningCount = state?.servers.filter(\.running).count ?? 0
-        return runningCount > 0 ? "\(runningCount) running" : "All servers idle"
+        return runningCount > 0 ? L10n.tr("settings.engines.running_count", runningCount) : L10n.tr("settings.engines.all_idle")
     }
 
     private func hotKeyStatusPresentation(enabled: Bool, conflict: Bool) -> (text: String, background: NSColor, foreground: NSColor) {
         if !enabled {
-            return ("Disabled", MainWindowTheme.bgChip, .secondaryLabelColor)
+            return (L10n.tr("settings.shortcuts.status.disabled"), MainWindowTheme.bgChip, .secondaryLabelColor)
         }
         if conflict {
-            return ("Conflict", MainWindowTheme.stateWarning.withAlphaComponent(0.16), MainWindowTheme.stateWarning)
+            return (L10n.tr("settings.shortcuts.status.conflict"), MainWindowTheme.stateWarning.withAlphaComponent(0.16), MainWindowTheme.stateWarning)
         }
-        return ("Active", MainWindowTheme.stateSaved.withAlphaComponent(0.16), MainWindowTheme.stateSaved)
+        return (L10n.tr("settings.shortcuts.status.active"), MainWindowTheme.stateSaved.withAlphaComponent(0.16), MainWindowTheme.stateSaved)
     }
 
     private static func formatRAM(rssMB: Double) -> String {
@@ -4075,6 +4152,15 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         selectSection(sender.section)
     }
 
+    @objc private func handleAppLanguageChanged(_ sender: NSPopUpButton) {
+        guard let raw = sender.selectedItem?.representedObject as? String,
+              let chosen = AppLanguage(rawValue: raw) else {
+            return
+        }
+        settings.appLanguage = chosen
+        actions.onSettingsChanged()
+    }
+
     @objc private func handleAppearanceChanged(_ sender: NSSegmentedControl) {
         guard let appearance = AppAppearance.allCases[safe: sender.selectedSegment] else { return }
         settings.appearance = appearance
@@ -4112,14 +4198,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         guard let badge = screenPermissionBadge else { return }
         if screenRecordingPermissionProvider() {
             badge.update(
-                text: "Allowed",
+                text: L10n.tr("permission.badge.allowed"),
                 background: MainWindowTheme.stateSaved.withAlphaComponent(0.14),
                 foreground: MainWindowTheme.stateSaved,
                 border: MainWindowTheme.stateSaved.withAlphaComponent(0.32)
             )
         } else {
             badge.update(
-                text: "Needs Permission",
+                text: L10n.tr("settings.general.permission_needed"),
                 background: MainWindowTheme.stateWarning.withAlphaComponent(0.14),
                 foreground: MainWindowTheme.stateWarning,
                 border: MainWindowTheme.stateWarning.withAlphaComponent(0.32)
@@ -4179,7 +4265,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
         panel.canCreateDirectories = true
-        panel.prompt = "Select Folder"
+        panel.prompt = L10n.tr("common.select_folder")
         panel.directoryURL = URL(fileURLWithPath: settings.notesFolderPath, isDirectory: true)
 
         let handle: (NSApplication.ModalResponse) -> Void = { [weak self] response in
@@ -4206,7 +4292,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
         panel.canCreateDirectories = false
-        panel.prompt = "Select Vault"
+        panel.prompt = L10n.tr("settings.notes.select_vault")
         let startPath = settings.chosenObsidianVaultPath.isEmpty
             ? settings.notesFolderPath
             : settings.chosenObsidianVaultPath
@@ -4261,7 +4347,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
 
     private func obsidianVaultDisplayPath() -> String {
         let path = settings.chosenObsidianVaultPath
-        return path.isEmpty ? "No vault selected" : path
+        return path.isEmpty ? L10n.tr("settings.notes.no_vault_selected") : path
     }
 
     private func obsidianVaultHintText() -> String {
@@ -4269,14 +4355,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         if vault.isEmpty {
             let detected = NotesDestination.detectedObsidianVaults()
             if detected.isEmpty {
-                return "Choose the folder Obsidian uses as a vault. Lecture notes saved there can open in Obsidian."
+                return L10n.tr("settings.notes.obsidian_hint.empty")
             }
-            return "Obsidian vaults found on this Mac are listed here. Choosing one saves lecture notes into that vault."
+            return L10n.tr("settings.notes.obsidian_hint.detected")
         }
         if NotesDestination.isPath(settings.notesFolderPath, insideVault: vault) {
-            return "Lecture notes are saved inside this vault, so Open in Obsidian can find them."
+            return L10n.tr("settings.notes.obsidian_hint.inside")
         }
-        return "Notes are currently saved outside this vault. Use Save Notes Here to write them into the vault."
+        return L10n.tr("settings.notes.obsidian_hint.outside")
     }
 
     private func makeDetectedVaultButtons(_ vaults: [DetectedObsidianVault]) -> NSView {
@@ -4318,9 +4404,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
             refreshObsidianVaultLabels()
             let alert = NSAlert()
             alert.alertStyle = .warning
-            alert.messageText = "Could Not Access Notes Folder"
-            alert.informativeText = "Wondernotes could not create or access:\n\(path)\n\nYour previous notes folder was kept."
-            alert.addButton(withTitle: "OK")
+            alert.messageText = L10n.tr("alert.notes_folder_error.title")
+            alert.informativeText = L10n.tr("alert.notes_folder_error.body", path)
+            alert.addButton(withTitle: L10n.tr("common.ok"))
             if let window {
                 alert.beginSheetModal(for: window, completionHandler: nil)
             } else {
@@ -4402,9 +4488,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         if urls.isEmpty {
             let alert = NSAlert()
             alert.alertStyle = .informational
-            alert.messageText = "No recordings to move to Trash"
-            alert.informativeText = "No files match \"\(selectedCleanupPolicy.displayTitle)\". Any active recording is always skipped."
-            alert.addButton(withTitle: "OK")
+            alert.messageText = L10n.tr("alert.cleanup_empty.title")
+            alert.informativeText = L10n.tr("alert.cleanup_empty.body", selectedCleanupPolicy.displayTitle)
+            alert.addButton(withTitle: L10n.tr("common.ok"))
             if let window {
                 alert.beginSheetModal(for: window, completionHandler: nil)
             } else {
@@ -4413,13 +4499,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
             return
         }
 
-        let noun = urls.count == 1 ? "file" : "files"
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "Move \(urls.count) \(noun) to Trash?"
-        alert.informativeText = "Files matching \"\(selectedCleanupPolicy.displayTitle)\" will be moved to the Trash. Any active recording is always skipped."
-        alert.addButton(withTitle: "Move to Trash")
-        alert.addButton(withTitle: "Cancel")
+        alert.messageText = urls.count == 1
+            ? L10n.tr("alert.cleanup_confirm.title.one", urls.count)
+            : L10n.tr("alert.cleanup_confirm.title.many", urls.count)
+        alert.informativeText = L10n.tr("alert.cleanup_confirm.body", selectedCleanupPolicy.displayTitle)
+        alert.addButton(withTitle: L10n.tr("common.move_to_trash"))
+        alert.addButton(withTitle: L10n.tr("common.cancel"))
 
         let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
             guard let self, response == .alertFirstButtonReturn else { return }
@@ -4473,9 +4560,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
     private func handleHotKeyValidationFailure(_ failure: HotKeyValidationResult) {
         switch failure {
         case .duplicate:
-            showShortcutWarning("Shortcut already assigned to another global action.")
+            showShortcutWarning(L10n.tr("settings.shortcuts.error.duplicate"))
         case .invalidModifiers:
-            showShortcutWarning("Include Command, Control, or Option with a non-modifier key.")
+            showShortcutWarning(L10n.tr("settings.shortcuts.error.invalid_modifiers"))
         case .accepted, .cancelled:
             break
         }
@@ -5031,12 +5118,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         let isCustom = ASRModelCatalog.shared.isCustomModel(id: modelID)
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = isCustom ? "Remove & Delete \(model.name)?" : "Delete \(model.name)?"
+        alert.messageText = isCustom
+            ? L10n.tr("alert.delete_model.custom_title", model.name)
+            : L10n.tr("alert.delete_model.title", model.name)
         alert.informativeText = isCustom
-            ? "This custom Hugging Face model will be removed from your list and its files (\(model.formattedDiskSize)) will be moved to the Trash."
-            : "The model files (\(model.formattedDiskSize)) will be moved to the Trash. You can re-download them anytime."
-        alert.addButton(withTitle: isCustom ? "Remove & Delete" : "Move to Trash")
-        alert.addButton(withTitle: "Cancel")
+            ? L10n.tr("alert.delete_model.custom_body", model.formattedDiskSize)
+            : L10n.tr("alert.delete_model.body", model.formattedDiskSize)
+        alert.addButton(withTitle: isCustom ? L10n.tr("alert.delete_model.remove_delete") : L10n.tr("common.move_to_trash"))
+        alert.addButton(withTitle: L10n.tr("common.cancel"))
 
         let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
             guard let self, response == .alertFirstButtonReturn else { return }

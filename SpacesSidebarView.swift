@@ -173,12 +173,31 @@ private func sidebarFormatDuration(_ seconds: Double) -> String? {
     return String(format: "%d:%02d", minutes, secs)
 }
 
+private func sidebarLocalizedDateGroupTitle(_ group: LectureDateGroup) -> String {
+    switch group {
+    case .today: return L10n.tr("sidebar.group.today")
+    case .yesterday: return L10n.tr("sidebar.group.yesterday")
+    case .earlier: return L10n.tr("sidebar.group.earlier")
+    }
+}
+
+private func sidebarLocalizedSpaceColorName(_ color: SpaceColor) -> String {
+    switch color {
+    case .blue: return L10n.tr("space.color.blue")
+    case .green: return L10n.tr("space.color.green")
+    case .purple: return L10n.tr("space.color.purple")
+    case .orange: return L10n.tr("space.color.orange")
+    case .pink: return L10n.tr("space.color.pink")
+    case .gray: return L10n.tr("space.color.gray")
+    }
+}
+
 private func sidebarFormatDate(_ date: Date, calendar: Calendar = .current) -> String {
     if calendar.isDateInToday(date) {
         return SidebarDateFormatters.timeFormatter.string(from: date)
     }
     if calendar.isDateInYesterday(date) {
-        return "Yesterday"
+        return L10n.tr("sidebar.date.yesterday")
     }
     return SidebarDateFormatters.dayFormatter.string(from: date)
 }
@@ -235,7 +254,7 @@ private final class LiveRecordingBannerView: NSControl {
     private static let pulseAnimationKey = "recordingDotPulse"
 
     private let dotView = NSView()
-    private let eyebrowLabel = NSTextField(labelWithString: "RECORDING NOW")
+    private let eyebrowLabel = NSTextField(labelWithString: L10n.tr("sidebar.live.recording_now"))
     private let titleLabel = NSTextField(labelWithString: "")
     private let elapsedLabel = NSTextField(labelWithString: "")
     private var trackingArea: NSTrackingArea?
@@ -267,7 +286,7 @@ private final class LiveRecordingBannerView: NSControl {
 
         eyebrowLabel.translatesAutoresizingMaskIntoConstraints = false
         eyebrowLabel.attributedStringValue = sidebarTrackedHeader(
-            "RECORDING NOW",
+            L10n.tr("sidebar.live.recording_now"),
             font: .systemFont(ofSize: 9.5, weight: .bold),
             color: MainWindowTheme.stateRecording,
             kern: 0.65
@@ -317,12 +336,12 @@ private final class LiveRecordingBannerView: NSControl {
     func apply(_ banner: LiveRecordingSidebarBanner) {
         isPaused = banner.isPaused
         let displayTitle = banner.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        titleLabel.stringValue = displayTitle.isEmpty ? "Untitled Lecture" : displayTitle
+        titleLabel.stringValue = displayTitle.isEmpty ? L10n.tr("sidebar.live.untitled_lecture") : displayTitle
         elapsedLabel.stringValue = banner.isPaused
-            ? "Paused · \(banner.elapsedText)"
-            : "Recording · \(banner.elapsedText)"
+            ? L10n.tr("sidebar.live.paused_elapsed", banner.elapsedText)
+            : L10n.tr("sidebar.live.recording_elapsed", banner.elapsedText)
 
-        let eyebrowText = banner.isPaused ? "PAUSED" : "RECORDING NOW"
+        let eyebrowText = banner.isPaused ? L10n.tr("sidebar.live.paused") : L10n.tr("sidebar.live.recording_now")
         let eyebrowColor = banner.isPaused ? MainWindowTheme.stateWarning : MainWindowTheme.stateRecording
         eyebrowLabel.attributedStringValue = sidebarTrackedHeader(
             eyebrowText,
@@ -599,15 +618,15 @@ private final class SpaceRowView: NSView {
         guard case let .space(spaceID) = filter else { return nil }
         let menu = NSMenu()
 
-        let renameItem = NSMenuItem(title: "Rename…", action: #selector(handleRename), keyEquivalent: "")
+        let renameItem = NSMenuItem(title: L10n.tr("common.rename_ellipsis"), action: #selector(handleRename), keyEquivalent: "")
         renameItem.target = self
         renameItem.representedObject = spaceID
         menu.addItem(renameItem)
 
-        let colorItem = NSMenuItem(title: "Color", action: nil, keyEquivalent: "")
-        let colorSubmenu = NSMenu(title: "Color")
+        let colorItem = NSMenuItem(title: L10n.tr("sidebar.space.color"), action: nil, keyEquivalent: "")
+        let colorSubmenu = NSMenu(title: L10n.tr("sidebar.space.color"))
         for color in SpaceColor.allCases {
-            let item = NSMenuItem(title: color.displayName, action: #selector(handleChangeColor(_:)), keyEquivalent: "")
+            let item = NSMenuItem(title: sidebarLocalizedSpaceColorName(color), action: #selector(handleChangeColor(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = color
             item.image = sidebarSpaceDotImage(color: color.nsColor)
@@ -619,7 +638,7 @@ private final class SpaceRowView: NSView {
 
         menu.addItem(.separator())
 
-        let deleteItem = NSMenuItem(title: "Delete Space…", action: #selector(handleDelete), keyEquivalent: "")
+        let deleteItem = NSMenuItem(title: L10n.tr("sidebar.space.delete_ellipsis"), action: #selector(handleDelete), keyEquivalent: "")
         deleteItem.target = self
         deleteItem.representedObject = spaceID
         menu.addItem(deleteItem)
@@ -824,13 +843,13 @@ private final class LectureRowCardView: NSView, NSDraggingSource {
         audioDot.translatesAutoresizingMaskIntoConstraints = false
         audioDot.wantsLayer = true
         audioDot.layer?.cornerRadius = 3
-        audioDot.toolTip = "Audio recording available"
+        audioDot.toolTip = L10n.tr("sidebar.lecture.audio_available")
         audioDot.isHidden = !lecture.hasAudio
 
         summaryDot.translatesAutoresizingMaskIntoConstraints = false
         summaryDot.wantsLayer = true
         summaryDot.layer?.cornerRadius = 3
-        summaryDot.toolTip = "Summary available"
+        summaryDot.toolTip = L10n.tr("sidebar.lecture.summary_available")
         summaryDot.isHidden = !lecture.hasSummary
 
         let dotsStack = NSStackView(views: [audioDot, summaryDot])
@@ -973,11 +992,11 @@ private final class LectureRowCardView: NSView, NSDraggingSource {
         }
         let menu = NSMenu()
 
-        let moveItem = NSMenuItem(title: "Move to Space", action: nil, keyEquivalent: "")
-        let moveSubmenu = NSMenu(title: "Move to Space")
+        let moveItem = NSMenuItem(title: L10n.tr("sidebar.lecture.move_to_space"), action: nil, keyEquivalent: "")
+        let moveSubmenu = NSMenu(title: L10n.tr("sidebar.lecture.move_to_space"))
 
         let uncategorizedItem = NSMenuItem(
-            title: "Uncategorized",
+            title: L10n.tr("sidebar.uncategorized"),
             action: #selector(handleMoveToSpace(_:)),
             keyEquivalent: ""
         )
@@ -1004,13 +1023,13 @@ private final class LectureRowCardView: NSView, NSDraggingSource {
         moveItem.submenu = moveSubmenu
         menu.addItem(moveItem)
 
-        let renameItem = NSMenuItem(title: "Rename…", action: #selector(handleRename), keyEquivalent: "")
+        let renameItem = NSMenuItem(title: L10n.tr("common.rename_ellipsis"), action: #selector(handleRename), keyEquivalent: "")
         renameItem.target = self
         menu.addItem(renameItem)
 
         if onExport != nil {
             let exportItem = NSMenuItem(
-                title: "Export as PDF / Word…",
+                title: L10n.tr("sidebar.lecture.export_pdf_word"),
                 action: #selector(handleExport),
                 keyEquivalent: ""
             )
@@ -1019,7 +1038,7 @@ private final class LectureRowCardView: NSView, NSDraggingSource {
         }
 
         let revealItem = NSMenuItem(
-            title: "Reveal Audio in Finder",
+            title: L10n.tr("sidebar.lecture.reveal_audio"),
             action: #selector(handleRevealAudio),
             keyEquivalent: ""
         )
@@ -1030,8 +1049,8 @@ private final class LectureRowCardView: NSView, NSDraggingSource {
         menu.addItem(.separator())
 
         let trashTitle = actionLectureIDs.count > 1
-            ? "Move \(actionLectureIDs.count) Lectures to Trash…"
-            : "Move to Trash…"
+            ? L10n.tr("sidebar.lecture.trash_many", actionLectureIDs.count)
+            : L10n.tr("common.move_to_trash_ellipsis")
         let trashItem = NSMenuItem(title: trashTitle, action: #selector(handleTrash), keyEquivalent: "")
         trashItem.target = self
         menu.addItem(trashItem)
@@ -1102,7 +1121,7 @@ private final class LectureRowCardView: NSView, NSDraggingSource {
 
 private final class SidebarSettingsFooterRowView: NSControl {
     private let iconImageView = NSImageView()
-    private let titleLabel = NSTextField(labelWithString: "Settings")
+    private let titleLabel = NSTextField(labelWithString: L10n.tr("settings.window.title"))
     private let shortcutBadgeView = NSView()
     private let shortcutLabel = NSTextField(labelWithString: "⌘,")
     private let onActivate: () -> Void
@@ -1126,13 +1145,13 @@ private final class SidebarSettingsFooterRowView: NSControl {
         wantsLayer = true
         layer?.cornerRadius = 7
         layer?.cornerCurve = .continuous
-        toolTip = "Settings"
+        toolTip = L10n.tr("settings.window.title")
         setAccessibilityRole(.button)
-        setAccessibilityLabel("Settings")
+        setAccessibilityLabel(L10n.tr("settings.window.title"))
 
         let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
         iconImageView.translatesAutoresizingMaskIntoConstraints = false
-        iconImageView.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: "Settings")?
+        iconImageView.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: L10n.tr("settings.window.title"))?
             .withSymbolConfiguration(config)
         iconImageView.imageScaling = .scaleProportionallyDown
 
@@ -1228,6 +1247,13 @@ private final class SidebarSettingsFooterRowView: NSControl {
         onActivate()
     }
 
+    func refreshLocalization() {
+        let title = L10n.tr("settings.window.title")
+        titleLabel.stringValue = title
+        toolTip = title
+        setAccessibilityLabel(title)
+    }
+
     func refreshAppearance() {
         if isPressed {
             layer?.backgroundColor = sidebarResolvedCGColor(MainWindowTheme.bgChipActive, for: self)
@@ -1259,7 +1285,7 @@ final class SpacesSidebarView: NSView {
     private let actions: SpacesSidebarActions
 
     private let rightBorderView = SidebarDividerView()
-    private let spacesHeaderLabel = NSTextField(labelWithString: "SPACES")
+    private let spacesHeaderLabel = NSTextField(labelWithString: L10n.tr("sidebar.spaces.header"))
     private let addSpaceButton = HoverAwareButton()
     private let spacesStack = NSStackView()
     private let sectionDivider = SidebarDividerView()
@@ -1277,6 +1303,7 @@ final class SpacesSidebarView: NSView {
 
     private var spaceRowViews: [SpaceRowView] = []
     private var lectureRowViews: [LectureRowCardView] = []
+    private var languageChangeObserver: NSObjectProtocol?
 
     private var lastState: SpacesSidebarViewState?
 
@@ -1294,6 +1321,12 @@ final class SpacesSidebarView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    deinit {
+        if let observer = languageChangeObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
     private func setup() {
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
@@ -1305,15 +1338,15 @@ final class SpacesSidebarView: NSView {
 
         // SPACES header + add button
         spacesHeaderLabel.translatesAutoresizingMaskIntoConstraints = false
-        spacesHeaderLabel.attributedStringValue = sidebarTrackedHeader("SPACES")
+        spacesHeaderLabel.attributedStringValue = sidebarTrackedHeader(L10n.tr("sidebar.spaces.header"))
 
         let addSpaceConfig = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
         addSpaceButton.translatesAutoresizingMaskIntoConstraints = false
         addSpaceButton.isBordered = false
-        addSpaceButton.image = NSImage(systemSymbolName: "plus", accessibilityDescription: "New Space")?
+        addSpaceButton.image = NSImage(systemSymbolName: "plus", accessibilityDescription: L10n.tr("sidebar.spaces.new"))?
             .withSymbolConfiguration(addSpaceConfig)
         addSpaceButton.contentTintColor = .secondaryLabelColor
-        addSpaceButton.toolTip = "New Space"
+        addSpaceButton.toolTip = L10n.tr("sidebar.spaces.new")
         addSpaceButton.target = self
         addSpaceButton.action = #selector(handleCreateSpace)
         addSpaceButton.wantsLayer = true
@@ -1445,9 +1478,30 @@ final class SpacesSidebarView: NSView {
             emptyStateLabel.trailingAnchor.constraint(equalTo: lecturesDocumentView.trailingAnchor, constant: -18),
             emptyStateLabel.topAnchor.constraint(equalTo: lecturesDocumentView.topAnchor, constant: 32),
         ])
+
+        languageChangeObserver = NotificationCenter.default.addObserver(
+            forName: .appLanguageDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshLocalization()
+        }
     }
 
     // MARK: - Public API
+
+    func refreshLocalization() {
+        spacesHeaderLabel.attributedStringValue = sidebarTrackedHeader(L10n.tr("sidebar.spaces.header"))
+        addSpaceButton.toolTip = L10n.tr("sidebar.spaces.new")
+        settingsFooterRow.refreshLocalization()
+        if let state = lastState {
+            if let banner = state.liveBanner {
+                liveBannerView.apply(banner)
+            }
+            rebuildSpacesList(state: state)
+            rebuildLecturesList(state: state)
+        }
+    }
 
     func update(state: SpacesSidebarViewState) {
         let previous = lastState
@@ -1518,7 +1572,7 @@ final class SpacesSidebarView: NSView {
 
         appendSpaceRow(
             SpaceRowView(
-                title: "All Lectures",
+                title: L10n.tr("sidebar.all_lectures"),
                 count: state.allLecturesCount,
                 filter: .all,
                 indicator: .allIcon,
@@ -1536,7 +1590,7 @@ final class SpacesSidebarView: NSView {
         if uncategorizedCount > 0 || state.activeFilter == .uncategorized {
             appendSpaceRow(
                 SpaceRowView(
-                    title: "Uncategorized",
+                    title: L10n.tr("sidebar.uncategorized"),
                     count: uncategorizedCount,
                     filter: .uncategorized,
                     indicator: .uncategorizedDot,
@@ -1584,13 +1638,13 @@ final class SpacesSidebarView: NSView {
             emptyStateLabel.isHidden = false
             let trimmedQuery = state.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmedQuery.isEmpty {
-                emptyStateLabel.stringValue = "No notes matching “\(trimmedQuery)”"
+                emptyStateLabel.stringValue = L10n.tr("sidebar.empty.search", trimmedQuery)
             } else if case .space = state.activeFilter {
-                emptyStateLabel.stringValue = "No lectures in this Space"
+                emptyStateLabel.stringValue = L10n.tr("sidebar.empty.space")
             } else if case .uncategorized = state.activeFilter {
-                emptyStateLabel.stringValue = "No uncategorized lectures"
+                emptyStateLabel.stringValue = L10n.tr("sidebar.empty.uncategorized")
             } else {
-                emptyStateLabel.stringValue = "No lectures yet"
+                emptyStateLabel.stringValue = L10n.tr("sidebar.empty.all")
             }
             return
         }
@@ -1603,7 +1657,7 @@ final class SpacesSidebarView: NSView {
             headerContainer.translatesAutoresizingMaskIntoConstraints = false
             let headerLabel = NSTextField(labelWithString: "")
             headerLabel.translatesAutoresizingMaskIntoConstraints = false
-            headerLabel.attributedStringValue = sidebarTrackedHeader(entry.group.title)
+            headerLabel.attributedStringValue = sidebarTrackedHeader(sidebarLocalizedDateGroupTitle(entry.group))
             headerContainer.addSubview(headerLabel)
             NSLayoutConstraint.activate([
                 headerLabel.leadingAnchor.constraint(equalTo: headerContainer.leadingAnchor, constant: 6),
@@ -1712,13 +1766,14 @@ final class LectureSearchBoardView: NSView, NSSearchFieldDelegate {
     private let resultsScrollView = NSScrollView()
     private let resultsDocumentView = SearchBoardFlippedView()
     private let resultsStack = NSStackView()
-    private let resultsHeading = NSTextField(labelWithString: "NOTES MATCHES")
-    private let emptyLabel = NSTextField(labelWithString: "No matching lectures")
+    private let resultsHeading = NSTextField(labelWithString: L10n.tr("search.notes_matches"))
+    private let emptyLabel = NSTextField(labelWithString: L10n.tr("search.no_matching_lectures"))
     private var resultButtons: [SearchBoardResultButton] = []
     private var isSuppressingSearchCallback = false
     private var currentQuery = ""
     private var resultsHeadingHeightConstraint: NSLayoutConstraint!
     private(set) var isPresented = false
+    private var languageChangeObserver: NSObjectProtocol?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -1727,6 +1782,19 @@ final class LectureSearchBoardView: NSView, NSSearchFieldDelegate {
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        if let observer = languageChangeObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+    func refreshLocalization() {
+        searchField.placeholderString = L10n.tr("search.placeholder")
+        searchField.setAccessibilityLabel(L10n.tr("search.accessibility"))
+        resultsHeading.stringValue = L10n.tr("search.notes_matches")
+        emptyLabel.stringValue = L10n.tr("search.no_matching_lectures")
     }
 
     private func setup() {
@@ -1750,7 +1818,7 @@ final class LectureSearchBoardView: NSView, NSSearchFieldDelegate {
         addSubview(cardView)
 
         searchField.translatesAutoresizingMaskIntoConstraints = false
-        searchField.placeholderString = "Search notes…"
+        searchField.placeholderString = L10n.tr("search.placeholder")
         searchField.font = .systemFont(ofSize: 15)
         searchField.controlSize = .large
         searchField.sendsSearchStringImmediately = true
@@ -1759,7 +1827,7 @@ final class LectureSearchBoardView: NSView, NSSearchFieldDelegate {
         searchField.delegate = self
         searchField.target = self
         searchField.action = #selector(handleSearchFieldAction(_:))
-        searchField.setAccessibilityLabel("Search notes")
+        searchField.setAccessibilityLabel(L10n.tr("search.accessibility"))
         cardView.addSubview(searchField)
 
         resultsScrollView.translatesAutoresizingMaskIntoConstraints = false
@@ -1839,6 +1907,14 @@ final class LectureSearchBoardView: NSView, NSSearchFieldDelegate {
         ])
 
         refreshAppearance()
+
+        languageChangeObserver = NotificationCenter.default.addObserver(
+            forName: .appLanguageDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshLocalization()
+        }
     }
 
     func present(query: String, results: [LectureSearchHit]) {
@@ -1931,7 +2007,7 @@ final class LectureSearchBoardView: NSView, NSSearchFieldDelegate {
         let hasBodyMatch = results.contains { $0.source == .notes || $0.source == .summary || $0.source == .transcript }
         let showHeading = !trimmedQuery.isEmpty && hasBodyMatch
         resultsHeading.isHidden = !showHeading
-        resultsHeading.stringValue = "NOTES MATCHES"
+        resultsHeading.stringValue = L10n.tr("search.notes_matches")
         resultsHeadingHeightConstraint.constant = showHeading ? 14 : 0
 
         for hit in results.prefix(40) {

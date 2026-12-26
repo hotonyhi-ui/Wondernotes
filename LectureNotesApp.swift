@@ -412,13 +412,13 @@ private final class NotesModeToggleButton: HoverAwareButton {
         layer?.borderWidth = 0.5
         self.target = target
         self.action = action
-        toolTip = "Toggle Live Preview / Source Mode (⌘⇧M)"
+        toolTip = L10n.tr("notes.toggle_mode.tooltip")
         translatesAutoresizingMaskIntoConstraints = false
         setContentHuggingPriority(.required, for: .horizontal)
         setContentCompressionResistancePriority(.required, for: .horizontal)
         heightAnchor.constraint(equalToConstant: 22).isActive = true
         appliesDefaultHoverFill = false
-        setModeTitle("Live")
+        setModeTitle(L10n.tr("notes.mode.live"))
         updateColors()
     }
 
@@ -695,7 +695,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private var enginePopoverController: EngineSettingsPopoverController!
     private var enginePopover: NSPopover!
     private var settingsWindowController: SettingsWindowController?
-    private let settings = AppSettings()
+    private let settings = AppSettings.shared
+    private var languageChangeObserver: NSObjectProtocol?
     private var availableLanguageChoices: [SettingsLanguageChoice] = [
         SettingsLanguageChoice(title: "English", localeIdentifier: "en_US")
     ]
@@ -725,12 +726,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private var liveTitle: String = ""
     private var liveNotesBuffer: String = ""
     private var liveHasSavedNotes = false
-    private var liveTranscriptText: String = "Start a recording while the lecture plays."
+    private var liveTranscriptText: String = L10n.tr("transcript.placeholder.idle")
 
     private var lastSavedNotePath: String?
     private var lastSummaryMarkdown: String = ""
-    private var lastTranscriptText: String = "Start a recording while the lecture plays."
-    private var currentStatusText: String = "Ready."
+    private var lastTranscriptText: String = L10n.tr("transcript.placeholder.idle")
+    private var currentStatusText: String = L10n.tr("status.ready")
     private var currentElapsedText: String = "00:00"
     private var canPauseRecording: Bool = false
     private var canStopRecording: Bool = false
@@ -888,7 +889,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
 
         sidebarToggleButton = TitlebarIconButton(
             symbol: "sidebar.left",
-            toolTip: "Sidebar",
+            toolTip: L10n.tr("toolbar.sidebar"),
             target: self,
             action: #selector(toggleSpacesSidebar)
         )
@@ -897,17 +898,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
 
         titlebarSearchButton = TitlebarIconButton(
             symbol: "magnifyingglass",
-            toolTip: "Search",
+            toolTip: L10n.tr("toolbar.search"),
             target: self,
             action: #selector(findInSpacesAction)
         )
-        titlebarSearchButton.setAccessibilityLabel("Search notes")
+        titlebarSearchButton.setAccessibilityLabel(L10n.tr("search.accessibility"))
         titlebar.addSubview(titlebarSearchButton)
 
         titlebarNewLectureButton = TitlebarAccentButton(
             symbol: "plus",
-            accessibilityDescription: "New Lecture",
-            toolTip: "New lecture",
+            accessibilityDescription: L10n.tr("menu.file.new_lecture"),
+            toolTip: L10n.tr("toolbar.new_lecture"),
             target: self,
             action: #selector(newLectureAction)
         )
@@ -915,29 +916,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
 
         miniPillButton = TitlebarIconButton(
             symbol: "pip",
-            toolTip: "Mini-pill",
+            toolTip: L10n.tr("toolbar.mini_pill"),
             target: self,
             action: #selector(toggleFloatingPill)
         )
         summaryInspectorButton = TitlebarIconButton(
             symbol: "doc.text",
-            toolTip: "Summary",
+            toolTip: L10n.tr("summary.title"),
             target: self,
             action: #selector(toggleSummaryInspector)
         )
         summaryInspectorButton.isActiveHighlight = isSummaryOpen
-        summaryInspectorButton.setAccessibilityLabel("Summary")
+        summaryInspectorButton.setAccessibilityLabel(L10n.tr("summary.title"))
 
         exportButton = TitlebarIconButton(
             symbol: "square.and.arrow.up",
-            toolTip: "Export",
+            toolTip: L10n.tr("toolbar.export"),
             target: self,
             action: #selector(exportCurrentLectureAction)
         )
 
         engineButton = TitlebarIconButton(
             symbol: "cpu",
-            toolTip: "Engines",
+            toolTip: L10n.tr("settings.section.engines"),
             target: self,
             action: #selector(toggleEnginePopover)
         )
@@ -1090,7 +1091,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
 
         // Document Header inside Canvas Pane
         noteTitleField = NSTextField(string: "")
-        noteTitleField.placeholderString = "Untitled lecture"
+        noteTitleField.placeholderString = L10n.tr("notes.untitled_lecture")
         noteTitleField.font = .systemFont(ofSize: 24, weight: .bold)
         noteTitleField.textColor = .labelColor
         noteTitleField.isBordered = false
@@ -1102,7 +1103,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         noteTitleField.usesSingleLineMode = true
         noteTitleField.cell?.isScrollable = true
         noteTitleField.cell?.wraps = false
-        noteTitleField.toolTip = "Lecture title and optional filename for the saved note"
+        noteTitleField.toolTip = L10n.tr("notes.title_tooltip")
         noteTitleField.delegate = self
         noteTitleField.setContentHuggingPriority(.required, for: .vertical)
         noteTitleField.setContentCompressionResistancePriority(.required, for: .vertical)
@@ -1110,17 +1111,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         canvasPane.addSubview(noteTitleField)
 
         // Metadata Row
-        spacePopup = makeChipPopUp(toolTip: "Space", action: #selector(spacePopupChanged))
+        spacePopup = makeChipPopUp(toolTip: L10n.tr("notes.meta.space"), action: #selector(spacePopupChanged))
 
-        languagePopup = makeChipPopUp(toolTip: "Language", action: #selector(languageChanged))
+        languagePopup = makeChipPopUp(toolTip: L10n.tr("notes.meta.language"), action: #selector(languageChanged))
         languagePopup.removeAllItems()
         languagePopup.addItem(withTitle: "English")
         languagePopup.lastItem?.representedObject = defaultLocaleIdentifier
         languagePopup.selectItem(at: 0)
 
-        modelPopup = makeChipPopUp(toolTip: "Model", action: #selector(modelChanged))
+        modelPopup = makeChipPopUp(toolTip: L10n.tr("notes.meta.model"), action: #selector(modelChanged))
 
-        templatePopup = makeChipPopUp(toolTip: "Markdown template used when summarizing a lecture", action: #selector(templateChanged))
+        templatePopup = makeChipPopUp(toolTip: L10n.tr("notes.meta.template_tooltip"), action: #selector(templateChanged))
 
         searchMatchBadge = NSTextField(labelWithString: "")
         searchMatchBadge.font = .systemFont(ofSize: 11, weight: .medium)
@@ -1165,20 +1166,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         notesSavedLabel.setContentHuggingPriority(.required, for: .horizontal)
         notesSavedLabel.isHidden = true
 
-        copyNotesMarkdownButton = MetadataChipButton(title: "Copy MD", symbol: "doc.on.doc", target: self, action: #selector(copyNotesMarkdown))
-        copyNotesMarkdownButton.toolTip = "Copy notes Markdown"
+        copyNotesMarkdownButton = MetadataChipButton(title: L10n.tr("summary.copy_md"), symbol: "doc.on.doc", target: self, action: #selector(copyNotesMarkdown))
+        copyNotesMarkdownButton.toolTip = L10n.tr("notes.copy_markdown_tooltip")
         copyNotesMarkdownButton.isEnabled = false
         copyNotesMarkdownButton.isHidden = !MainWindowLayout.notesHeaderShowsCopyMarkdownChip
 
-        toolbarModeButton = MetadataChipButton(title: "Toolbar", symbol: "slider.horizontal.3", target: self, action: #selector(showToolbarModeMenuFromHeader(_:)))
-        toolbarModeButton.toolTip = "Choose Editing Toolbar position or open Toolbar Preferences"
+        toolbarModeButton = MetadataChipButton(title: L10n.tr("notes.toolbar"), symbol: "slider.horizontal.3", target: self, action: #selector(showToolbarModeMenuFromHeader(_:)))
+        toolbarModeButton.toolTip = L10n.tr("notes.toolbar_tooltip")
         toolbarModeButton.isHidden = !MainWindowLayout.notesHeaderShowsToolbarChip
 
         notesModeToggleButton = NotesModeToggleButton(target: self, action: #selector(toggleNotesEditingMode))
         notesModeToggleButton.isHidden = !MainWindowLayout.notesHeaderShowsLiveSourceChip
 
         insertTimestampButton = MetadataChipButton(title: "⌘T", symbol: "clock", target: self, action: #selector(insertTimestamp))
-        insertTimestampButton.toolTip = "Insert [MM:SS] timestamp while recording (⌘T)"
+        insertTimestampButton.toolTip = L10n.tr("notes.insert_timestamp_tooltip")
         insertTimestampButton.isEnabled = false
         insertTimestampButton.isHidden = true
 
@@ -1188,13 +1189,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         notesMetaRightStack.spacing = 8
         notesMetaRightStack.translatesAutoresizingMaskIntoConstraints = false
 
-        summaryInspectorView.copyMarkdownButton.toolTip = "Copy"
-        summaryInspectorView.openNoteButton.toolTip = "Open note"
-        summaryInspectorView.exportPDFButton.toolTip = "PDF"
-        summaryInspectorView.exportWordButton.toolTip = "Word"
+        summaryInspectorView.copyMarkdownButton.toolTip = L10n.tr("common.copy")
+        summaryInspectorView.openNoteButton.toolTip = L10n.tr("summary.open_note")
+        summaryInspectorView.exportPDFButton.toolTip = L10n.tr("export.format.pdf")
+        summaryInspectorView.exportWordButton.toolTip = L10n.tr("export.format.word")
         summaryInspectorView.openObsidianButton.toolTip = "Obsidian"
-        summaryInspectorView.revealFinderButton.toolTip = "Finder"
-        summaryInspectorView.closeButton.toolTip = "Close"
+        summaryInspectorView.revealFinderButton.toolTip = L10n.tr("common.finder")
+        summaryInspectorView.closeButton.toolTip = L10n.tr("common.close")
         summaryInspectorView.setNoteActionsEnabled(false, obsidianInstalled: NoteQuickOpen.isObsidianInstalled)
 
         let metaRow = NSView()
@@ -1373,7 +1374,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         canvasPane.addSubview(notesScroll)
 
         notesPlaceholderLabel = PassThroughLabel(
-            wrappingLabelWithString: "Start typing notes in Markdown (# heading, - [ ] task, **bold**)…\n\nPress ⌘T anytime while recording to drop a [MM:SS] timestamp.\nYour notes will steer the AI summary when you finish."
+            wrappingLabelWithString: L10n.tr("notes.placeholder")
         )
         notesPlaceholderLabel.font = .systemFont(ofSize: 14)
         notesPlaceholderLabel.textColor = .tertiaryLabelColor
@@ -1717,6 +1718,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         if settings.hasChosenNotesFolder {
             syncLectureNotesIntoDestination(from: previousNotesFolder)
         }
+        languageChangeObserver = NotificationCenter.default.addObserver(
+            forName: .appLanguageDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.handleAppLanguageDidChange()
+        }
+    }
+
+    private func handleAppLanguageDidChange() {
+        installMenu()
+        sidebarToggleButton?.toolTip = L10n.tr("toolbar.sidebar")
+        titlebarSearchButton?.toolTip = L10n.tr("toolbar.search")
+        titlebarSearchButton?.setAccessibilityLabel(L10n.tr("search.accessibility"))
+        titlebarNewLectureButton?.toolTip = L10n.tr("toolbar.new_lecture")
+        titlebarNewLectureButton?.setAccessibilityLabel(L10n.tr("menu.file.new_lecture"))
+        miniPillButton?.toolTip = L10n.tr("toolbar.mini_pill")
+        summaryInspectorButton?.toolTip = L10n.tr("summary.title")
+        summaryInspectorButton?.setAccessibilityLabel(L10n.tr("summary.title"))
+        exportButton?.toolTip = L10n.tr("toolbar.export")
+        engineButton?.toolTip = L10n.tr("settings.section.engines")
+        paneModeSwitch?.refreshLocalization()
+
+        noteTitleField?.placeholderString = L10n.tr("notes.untitled_lecture")
+        noteTitleField?.toolTip = L10n.tr("notes.title_tooltip")
+        spacePopup?.toolTip = L10n.tr("notes.meta.space")
+        languagePopup?.toolTip = L10n.tr("notes.meta.language")
+        modelPopup?.toolTip = L10n.tr("notes.meta.model")
+        templatePopup?.toolTip = L10n.tr("notes.meta.template_tooltip")
+        copyNotesMarkdownButton?.setChipTitle(L10n.tr("summary.copy_md"), symbol: "doc.on.doc")
+        copyNotesMarkdownButton?.toolTip = L10n.tr("notes.copy_markdown_tooltip")
+        toolbarModeButton?.setChipTitle(L10n.tr("notes.toolbar"), symbol: "slider.horizontal.3")
+        toolbarModeButton?.toolTip = L10n.tr("notes.toolbar_tooltip")
+        notesModeToggleButton?.toolTip = L10n.tr("notes.toggle_mode.tooltip")
+        if let notesView {
+            updateNotesModeButton(notesView.editingMode)
+        }
+        insertTimestampButton?.toolTip = L10n.tr("notes.insert_timestamp_tooltip")
+        notesPlaceholderLabel?.stringValue = L10n.tr("notes.placeholder")
+        updateNotesSavedLabel()
+
+        refreshSpacePopup()
+        populateLanguagePopup(supportedIds: appleSupportedLocales)
+        reloadTemplates()
+        updateSidebar()
+        summaryInspectorView?.refreshLocalization()
+        transcriptDrawerView?.refreshLocalization()
+        audioPlayerBar?.refreshLocalization()
+        bottomPillView?.refreshLocalization()
+        spacesSidebarView?.refreshLocalization()
+        searchBoardView?.refreshLocalization()
+        enginePopoverController?.refreshLocalization()
+        floatingPill?.refreshLocalization()
+        setupGuideSheetController?.refreshLocalization()
+        exportSheetController?.refreshLocalization()
+        updateMenuBar()
+        updateSettingsWindowState()
     }
 
     private func makeChipPopUp(toolTip: String, action: Selector) -> NSPopUpButton {
@@ -1871,22 +1929,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let appItem = NSMenuItem()
         mainMenu.addItem(appItem)
         let appMenu = NSMenu()
-        let settingsItem = NSMenuItem(title: "Settings…", action: #selector(openSettingsAction), keyEquivalent: ",")
+        let settingsItem = NSMenuItem(title: L10n.tr("menu.settings"), action: #selector(openSettingsAction), keyEquivalent: ",")
         settingsItem.target = self
         appMenu.addItem(settingsItem)
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Quit Wondernotes", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: L10n.tr("menu.app.quit"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
 
         let fileItem = NSMenuItem()
         mainMenu.addItem(fileItem)
-        let fileMenu = NSMenu(title: "File")
-        let newLectureItem = NSMenuItem(title: "New Lecture", action: #selector(newLectureAction), keyEquivalent: "n")
+        let fileMenu = NSMenu(title: L10n.tr("menu.file"))
+        let newLectureItem = NSMenuItem(title: L10n.tr("menu.file.new_lecture"), action: #selector(newLectureAction), keyEquivalent: "n")
         newLectureItem.keyEquivalentModifierMask = [.command]
         newLectureItem.target = self
         fileMenu.addItem(newLectureItem)
         fileMenu.addItem(.separator())
-        let exportItem = NSMenuItem(title: "Export…", action: #selector(exportCurrentLectureAction), keyEquivalent: "E")
+        let exportItem = NSMenuItem(title: L10n.tr("menu.file.export"), action: #selector(exportCurrentLectureAction), keyEquivalent: "E")
         exportItem.keyEquivalentModifierMask = [.command, .shift]
         exportItem.target = self
         fileMenu.addItem(exportItem)
@@ -1894,18 +1952,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
 
         let editItem = NSMenuItem()
         mainMenu.addItem(editItem)
-        let editMenu = NSMenu(title: "Edit")
-        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
-        let redoItem = NSMenuItem(title: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        let editMenu = NSMenu(title: L10n.tr("menu.edit"))
+        editMenu.addItem(withTitle: L10n.tr("menu.edit.undo"), action: Selector(("undo:")), keyEquivalent: "z")
+        let redoItem = NSMenuItem(title: L10n.tr("menu.edit.redo"), action: Selector(("redo:")), keyEquivalent: "Z")
         redoItem.keyEquivalentModifierMask = [.command, .shift]
         editMenu.addItem(redoItem)
         editMenu.addItem(.separator())
-        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenu.addItem(withTitle: L10n.tr("menu.edit.cut"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: L10n.tr("menu.edit.copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: L10n.tr("menu.edit.paste"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: L10n.tr("menu.edit.select_all"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editMenu.addItem(.separator())
-        let findItem = NSMenuItem(title: "Find in Spaces…", action: #selector(findInSpacesAction), keyEquivalent: "f")
+        let findItem = NSMenuItem(title: L10n.tr("menu.edit.find_in_spaces"), action: #selector(findInSpacesAction), keyEquivalent: "f")
         findItem.keyEquivalentModifierMask = [.command]
         findItem.target = self
         editMenu.addItem(findItem)
@@ -1913,12 +1971,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
 
         let viewItem = NSMenuItem()
         mainMenu.addItem(viewItem)
-        let viewMenu = NSMenu(title: "View")
-        let toggleSidebarItem = NSMenuItem(title: "Toggle Spaces Sidebar", action: #selector(toggleSpacesSidebar), keyEquivalent: "s")
+        let viewMenu = NSMenu(title: L10n.tr("menu.view"))
+        let toggleSidebarItem = NSMenuItem(title: L10n.tr("menu.view.toggle_sidebar"), action: #selector(toggleSpacesSidebar), keyEquivalent: "s")
         toggleSidebarItem.keyEquivalentModifierMask = [.command]
         toggleSidebarItem.target = self
         viewMenu.addItem(toggleSidebarItem)
-        let toggleSummaryItem = NSMenuItem(title: "Toggle Summary Inspector", action: #selector(toggleSummaryInspector), keyEquivalent: "t")
+        let toggleSummaryItem = NSMenuItem(title: L10n.tr("menu.view.toggle_summary"), action: #selector(toggleSummaryInspector), keyEquivalent: "t")
         toggleSummaryItem.keyEquivalentModifierMask = [.command, .option]
         toggleSummaryItem.target = self
         viewMenu.addItem(toggleSummaryItem)
@@ -1926,12 +1984,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
 
         let recordingItem = NSMenuItem()
         mainMenu.addItem(recordingItem)
-        let recordingMenu = NSMenu(title: "Recording")
-        let stopItem = NSMenuItem(title: "Stop recording", action: #selector(stopRecording), keyEquivalent: "S")
+        let recordingMenu = NSMenu(title: L10n.tr("menu.recording"))
+        let stopItem = NSMenuItem(title: L10n.tr("menu.recording.stop"), action: #selector(stopRecording), keyEquivalent: "S")
         stopItem.keyEquivalentModifierMask = [.command, .shift]
         stopItem.target = self
         recordingMenu.addItem(stopItem)
-        let timestampItem = NSMenuItem(title: "Insert Timestamp", action: #selector(insertTimestamp), keyEquivalent: "t")
+        let timestampItem = NSMenuItem(title: L10n.tr("menu.recording.insert_timestamp"), action: #selector(insertTimestamp), keyEquivalent: "t")
         timestampItem.keyEquivalentModifierMask = [.command]
         timestampItem.target = self
         recordingMenu.addItem(timestampItem)
@@ -1939,18 +1997,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
 
         let windowItem = NSMenuItem()
         mainMenu.addItem(windowItem)
-        let windowMenu = NSMenu(title: "Window")
-        windowMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
-        let showItem = NSMenuItem(title: "Show Wondernotes", action: #selector(showMainWindowAction), keyEquivalent: "")
+        let windowMenu = NSMenu(title: L10n.tr("menu.window"))
+        windowMenu.addItem(withTitle: L10n.tr("menu.window.close"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        let showItem = NSMenuItem(title: L10n.tr("menu.window.show"), action: #selector(showMainWindowAction), keyEquivalent: "")
         showItem.target = self
         windowMenu.addItem(showItem)
         windowItem.submenu = windowMenu
 
         let helpItem = NSMenuItem()
         mainMenu.addItem(helpItem)
-        let helpMenu = NSMenu(title: "Help")
+        let helpMenu = NSMenu(title: L10n.tr("menu.help"))
         let permissionGuideItem = NSMenuItem(
-            title: "Audio Permission Setup…",
+            title: L10n.tr("menu.help.audio_permission_setup"),
             action: #selector(openAudioPermissionGuideAction),
             keyEquivalent: ""
         )
@@ -2648,7 +2706,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
         panel.canCreateDirectories = true
-        panel.prompt = "Select Folder"
+        panel.prompt = L10n.tr("common.select_folder")
         panel.directoryURL = NotesDestination.defaultFolderURL
         panel.beginSheetModal(for: window) { [weak self] response in
             guard let self else { return }
@@ -2841,7 +2899,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                 options: options,
                 singleSection: selected.count == 1 ? selected[0] : nil
             )
-            panel.title = "Export Lecture as \(options.format.displayTitle)"
+            panel.title = L10n.tr("export.save_panel.title", options.format.displayTitle)
             panel.canCreateDirectories = true
             panel.beginSheetModal(for: window) { [weak self] response in
                 guard response == .OK, let destination = panel.url else { return }
@@ -2853,8 +2911,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             panel.canChooseDirectories = true
             panel.canCreateDirectories = true
             panel.allowsMultipleSelection = false
-            panel.prompt = "Export Here"
-            panel.title = "Choose Folder for Exported Files"
+            panel.prompt = L10n.tr("export.open_panel.prompt")
+            panel.title = L10n.tr("export.open_panel.title")
             panel.beginSheetModal(for: window) { [weak self] response in
                 guard response == .OK, let folderURL = panel.url else { return }
                 self?.performExportWrite(payload: payload, options: options, destination: folderURL)
@@ -2886,9 +2944,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private func presentExportErrorAlert(_ error: Error) {
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "Export Failed"
+        alert.messageText = L10n.tr("alert.export_failed.title")
         alert.informativeText = error.localizedDescription
-        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: L10n.tr("common.ok"))
         alert.beginSheetModal(for: window)
     }
 
@@ -3309,7 +3367,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             languagePopup.menu?.addItem(item)
         }
         languagePopup.menu?.addItem(.separator())
-        let manageItem = NSMenuItem(title: "Add / Manage Languages…", action: nil, keyEquivalent: "")
+        let manageItem = NSMenuItem(title: L10n.tr("settings.engines.manage_languages"), action: nil, keyEquivalent: "")
         manageItem.representedObject = manageLanguagesSentinel
         languagePopup.menu?.addItem(manageItem)
 
@@ -3365,13 +3423,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
 
         let hasReadyModel = !readyLocalModels.isEmpty || !readyCloudModels.isEmpty
         if !hasReadyModel {
-            let placeholder = NSMenuItem(title: "No model ready", action: nil, keyEquivalent: "")
+            let placeholder = NSMenuItem(title: L10n.tr("models.none_ready"), action: nil, keyEquivalent: "")
             placeholder.isEnabled = false
             modelPopup.menu?.addItem(placeholder)
         }
 
         modelPopup.menu?.addItem(.separator())
-        let manageItem = NSMenuItem(title: "Manage Models…", action: nil, keyEquivalent: "")
+        let manageItem = NSMenuItem(title: L10n.tr("models.manage"), action: nil, keyEquivalent: "")
         manageItem.representedObject = manageModelsSentinel
         modelPopup.menu?.addItem(manageItem)
 
@@ -3481,7 +3539,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             templatePopup.menu?.addItem(item)
         }
         templatePopup.menu?.addItem(.separator())
-        let openItem = NSMenuItem(title: "Open Templates Folder…", action: nil, keyEquivalent: "")
+        let openItem = NSMenuItem(title: L10n.tr("common.open_templates_folder"), action: nil, keyEquivalent: "")
         openItem.representedObject = openTemplatesFolderSentinel
         templatePopup.menu?.addItem(openItem)
 
@@ -3634,7 +3692,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         }
         menu.addItem(.separator())
         let prefsItem = NSMenuItem(
-            title: "Toolbar Preferences…",
+            title: L10n.tr("notes.toolbar_preferences"),
             action: #selector(openEditingToolbarSettingsAction),
             keyEquivalent: ""
         )
@@ -3663,10 +3721,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let showAutoSaved = MainWindowLayout.notesHeaderShowsAutoSavedLabel(hasSavedNotes: hasSavedScratchpadNotes)
         notesSavedLabel.isHidden = !showAutoSaved
         if showAutoSaved {
-            notesSavedLabel.stringValue = "Auto-saved"
+            notesSavedLabel.stringValue = L10n.tr("notes.auto_saved")
             notesSavedLabel.textColor = .secondaryLabelColor
         } else if MainWindowLayout.notesHeaderShowsReadyLabel {
-            notesSavedLabel.stringValue = "Ready"
+            notesSavedLabel.stringValue = L10n.tr("status.ready_short")
             notesSavedLabel.textColor = .tertiaryLabelColor
             notesSavedLabel.isHidden = false
         } else {
@@ -3679,7 +3737,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     }
 
     private func updateNotesModeButton(_ mode: ObsidianMarkdownNotesTextView.EditingMode) {
-        notesModeToggleButton?.setModeTitle(mode == .livePreview ? "Live" : "Source")
+        notesModeToggleButton?.setModeTitle(mode == .livePreview ? L10n.tr("notes.mode.live") : L10n.tr("notes.mode.source"))
     }
 
     private func applySidebarWidth(_ proposed: CGFloat, persist: Bool) {
@@ -3944,14 +4002,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
 
         copyNotesResetWorkItem?.cancel()
         if MainWindowLayout.notesHeaderShowsCopyMarkdownChip {
-            copyNotesMarkdownButton.setChipTitle("Copied", symbol: "checkmark", tint: MainWindowTheme.stateSaved)
+            copyNotesMarkdownButton.setChipTitle(L10n.tr("common.copied"), symbol: "checkmark", tint: MainWindowTheme.stateSaved)
             let work = DispatchWorkItem { [weak self] in
-                self?.copyNotesMarkdownButton.setChipTitle("Copy MD", symbol: "doc.on.doc")
+                self?.copyNotesMarkdownButton.setChipTitle(L10n.tr("summary.copy_md"), symbol: "doc.on.doc")
             }
             copyNotesResetWorkItem = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: work)
         }
-        setStatus("Copied notes Markdown.")
+        setStatus(L10n.tr("status.copied_notes_md"))
     }
 
     @objc private func copySummaryMarkdown() {
@@ -3962,9 +4020,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         pb.setString(text, forType: .string)
 
         copyResetWorkItem?.cancel()
-        summaryInspectorView.setCopyMarkdownTitle("Copied")
+        summaryInspectorView.setCopyMarkdownTitle(L10n.tr("common.copied"))
         let work = DispatchWorkItem { [weak self] in
-            self?.summaryInspectorView.setCopyMarkdownTitle("Copy MD")
+            self?.summaryInspectorView.setCopyMarkdownTitle(L10n.tr("summary.copy_md"))
         }
         copyResetWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: work)
@@ -4058,6 +4116,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         cancelWordAlignment()
         guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !MainWindowLayout.isPlaceholderTranscript(transcript),
+              !TranscriptDrawerView.isLocalizedPlaceholderTranscript(transcript),
               FileManager.default.fileExists(atPath: audioURL.path) else {
             return
         }
@@ -4153,7 +4212,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let selectedSpaceID = currentDisplayedLecture()?.spaceID ?? draftSpaceID
 
         spacePopup.removeAllItems()
-        let uncategorizedItem = NSMenuItem(title: "Uncategorized", action: nil, keyEquivalent: "")
+        let uncategorizedItem = NSMenuItem(title: L10n.tr("sidebar.uncategorized"), action: nil, keyEquivalent: "")
         uncategorizedItem.representedObject = uncategorizedSpaceSentinel
         spacePopup.menu?.addItem(uncategorizedItem)
 
@@ -4168,7 +4227,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         }
 
         spacePopup.menu?.addItem(.separator())
-        let newSpaceItem = NSMenuItem(title: "New Space…", action: nil, keyEquivalent: "")
+        let newSpaceItem = NSMenuItem(title: L10n.tr("space.new_ellipsis"), action: nil, keyEquivalent: "")
         newSpaceItem.representedObject = newSpaceSentinel
         spacePopup.menu?.addItem(newSpaceItem)
 
@@ -4361,8 +4420,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         transcriptDrawerView.setTimedSegments(nil)
         transcriptDrawerView.clearPlaybackHighlight()
         let draftTranscript = recorder != nil
-            ? "Recording in progress. Click the Recording Now banner in the sidebar to return."
-            : "Start a recording while the lecture plays."
+            ? L10n.tr("transcript.placeholder.recording_in_progress")
+            : L10n.tr("transcript.placeholder.idle")
         setTranscript(draftTranscript, isLive: false)
         syncFloatingScratchpadNotes()
         insertTimestampButton.isEnabled = (recorder?.isRunning == true && isViewingActiveRecording)
@@ -4516,8 +4575,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                 transcriptDrawerView.setTimedSegments(nil)
                 transcriptDrawerView.clearPlaybackHighlight()
                 let fallback = lecture.hasAudio
-                    ? "No transcript saved yet. Click Make note to transcribe this recording."
-                    : "No transcript available."
+                    ? L10n.tr("transcript.placeholder.no_saved")
+                    : L10n.tr("transcript.placeholder.unavailable")
                 setTranscript(fallback, isLive: false)
             }
         }
@@ -4596,17 +4655,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
 
     private func presentCreateSpaceAlert(assignToCurrentLecture: Bool) {
         let alert = NSAlert()
-        alert.messageText = "New Space"
-        alert.informativeText = "Group related lectures into a Space."
-        alert.addButton(withTitle: "Create")
-        alert.addButton(withTitle: "Cancel")
+        alert.messageText = L10n.tr("alert.new_space.title")
+        alert.informativeText = L10n.tr("alert.new_space.body")
+        alert.addButton(withTitle: L10n.tr("common.create"))
+        alert.addButton(withTitle: L10n.tr("common.cancel"))
 
         let nameField = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
-        nameField.placeholderString = "e.g. Biology 101"
+        nameField.placeholderString = L10n.tr("alert.new_space.placeholder")
 
         let colorPopup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 240, height: 24), pullsDown: false)
         for color in SpaceColor.allCases {
-            let item = NSMenuItem(title: color.displayName, action: nil, keyEquivalent: "")
+            let colorTitle: String
+            switch color {
+            case .blue: colorTitle = L10n.tr("space.color.blue")
+            case .green: colorTitle = L10n.tr("space.color.green")
+            case .purple: colorTitle = L10n.tr("space.color.purple")
+            case .orange: colorTitle = L10n.tr("space.color.orange")
+            case .pink: colorTitle = L10n.tr("space.color.pink")
+            case .gray: colorTitle = L10n.tr("space.color.gray")
+            }
+            let item = NSMenuItem(title: colorTitle, action: nil, keyEquivalent: "")
             item.representedObject = color
             item.image = spaceDotImage(color: color.nsColor, diameter: 10)
             colorPopup.menu?.addItem(item)
@@ -4646,9 +4714,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private func presentRenameSpaceAlert(spaceID: String) {
         guard let space = libraryStore.spaces.first(where: { $0.id == spaceID }) else { return }
         let alert = NSAlert()
-        alert.messageText = "Rename Space"
-        alert.addButton(withTitle: "Rename")
-        alert.addButton(withTitle: "Cancel")
+        alert.messageText = L10n.tr("alert.rename_space.title")
+        alert.addButton(withTitle: L10n.tr("common.rename"))
+        alert.addButton(withTitle: L10n.tr("common.cancel"))
 
         let nameField = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
         nameField.stringValue = space.name
@@ -4667,10 +4735,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         guard let space = libraryStore.spaces.first(where: { $0.id == spaceID }) else { return }
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "Delete “\(space.name)”?"
-        alert.informativeText = "Lectures in this Space will move to All Lectures. No recordings, notes, or saved Markdown files will be deleted."
-        alert.addButton(withTitle: "Delete")
-        alert.addButton(withTitle: "Cancel")
+        alert.messageText = L10n.tr("alert.delete_space.title", space.name)
+        alert.informativeText = L10n.tr("alert.delete_space.body")
+        alert.addButton(withTitle: L10n.tr("common.delete"))
+        alert.addButton(withTitle: L10n.tr("common.cancel"))
 
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         libraryStore.deleteSpace(id: spaceID)
@@ -4690,9 +4758,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private func presentRenameLectureAlert(lectureID: String) {
         guard let lecture = libraryStore.lecture(id: lectureID) else { return }
         let alert = NSAlert()
-        alert.messageText = "Rename Lecture"
-        alert.addButton(withTitle: "Rename")
-        alert.addButton(withTitle: "Cancel")
+        alert.messageText = L10n.tr("alert.rename_lecture.title")
+        alert.addButton(withTitle: L10n.tr("common.rename"))
+        alert.addButton(withTitle: L10n.tr("common.cancel"))
 
         let nameField = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
         nameField.stringValue = lecture.title
@@ -4733,25 +4801,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         if recorder != nil, let activeRecordingID, uniqueIDs.contains(activeRecordingID) {
             let alert = NSAlert()
             alert.alertStyle = .informational
-            alert.messageText = "Recording in Progress"
-            alert.informativeText = "Stop the active recording before moving it to Trash."
+            alert.messageText = L10n.tr("alert.recording_in_progress.title")
+            alert.informativeText = L10n.tr("alert.recording_in_progress.trash_body")
             alert.runModal()
             return
         }
         if busy, let activePipelineLectureID, uniqueIDs.contains(activePipelineLectureID) {
             let alert = NSAlert()
             alert.alertStyle = .informational
-            alert.messageText = "Summary in Progress"
-            alert.informativeText = "Wait for note generation to finish before moving these lectures to Trash."
+            alert.messageText = L10n.tr("alert.summary_in_progress.title")
+            alert.informativeText = L10n.tr("alert.summary_in_progress.trash_many_body")
             alert.runModal()
             return
         }
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "Move \(uniqueIDs.count) lectures to Trash?"
-        alert.informativeText = "Local audio, notes, transcript, and summary files in recordings/ will be moved to the Trash. Any saved Markdown notes in the notes folder will stay untouched."
-        alert.addButton(withTitle: "Move to Trash")
-        alert.addButton(withTitle: "Cancel")
+        alert.messageText = L10n.tr("alert.trash_many.title", uniqueIDs.count)
+        alert.informativeText = L10n.tr("alert.trash_many.body")
+        alert.addButton(withTitle: L10n.tr("common.move_to_trash"))
+        alert.addButton(withTitle: L10n.tr("common.cancel"))
         guard alert.runModal() == .alertFirstButtonReturn else { return }
 
         var trashedPrimary = false
@@ -4769,7 +4837,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             } catch {
                 let errAlert = NSAlert()
                 errAlert.alertStyle = .warning
-                errAlert.messageText = "Could not move lecture to Trash"
+                errAlert.messageText = L10n.tr("alert.trash_error.title")
                 errAlert.informativeText = error.localizedDescription
                 errAlert.runModal()
             }
@@ -4793,26 +4861,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         if recorder != nil && lectureID == activeRecordingID {
             let alert = NSAlert()
             alert.alertStyle = .informational
-            alert.messageText = "Recording in Progress"
-            alert.informativeText = "Stop the active recording before moving it to Trash."
+            alert.messageText = L10n.tr("alert.recording_in_progress.title")
+            alert.informativeText = L10n.tr("alert.recording_in_progress.trash_body")
             alert.runModal()
             return
         }
         if busy && activePipelineLectureID == lectureID {
             let alert = NSAlert()
             alert.alertStyle = .informational
-            alert.messageText = "Summary in Progress"
-            alert.informativeText = "Wait for note generation to finish before moving this lecture to Trash."
+            alert.messageText = L10n.tr("alert.summary_in_progress.title")
+            alert.informativeText = L10n.tr("alert.summary_in_progress.trash_one_body")
             alert.runModal()
             return
         }
         guard let lecture = libraryStore.lecture(id: lectureID) else { return }
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "Move “\(lecture.displayTitle)” to Trash?"
-        alert.informativeText = "Local audio, notes, transcript, and summary files in recordings/ will be moved to the Trash. Any saved Markdown note in the notes folder will stay untouched."
-        alert.addButton(withTitle: "Move to Trash")
-        alert.addButton(withTitle: "Cancel")
+        alert.messageText = L10n.tr("alert.trash_one.title", lecture.displayTitle)
+        alert.informativeText = L10n.tr("alert.trash_one.body")
+        alert.addButton(withTitle: L10n.tr("common.move_to_trash"))
+        alert.addButton(withTitle: L10n.tr("common.cancel"))
 
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         do {
@@ -4832,7 +4900,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         } catch {
             let errAlert = NSAlert()
             errAlert.alertStyle = .warning
-            errAlert.messageText = "Could not move lecture to Trash"
+            errAlert.messageText = L10n.tr("alert.trash_error.title")
             errAlert.informativeText = error.localizedDescription
             errAlert.runModal()
         }
@@ -5191,12 +5259,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             phase = .makingNote(statusText)
         } else {
             switch statusText {
-            case "Recording saved.":
+            case "Recording saved.", L10n.tr("status.recording_saved"):
                 phase = .recordingSaved
-            case "Note saved.":
+            case "Note saved.", L10n.tr("status.note_saved"):
                 phase = .noteSaved
             default:
-                if statusText.hasSuffix("failed.") || statusText.hasPrefix("Could not") || statusText == "Recording did not save." {
+                if statusText.hasSuffix("failed.")
+                    || statusText.hasPrefix("Could not")
+                    || statusText == "Recording did not save."
+                    || statusText == L10n.tr("status.recording_did_not_save")
+                    || statusText == L10n.tr("status.transcription_failed") {
                     phase = .problem
                 } else {
                     phase = .idle
@@ -5372,7 +5444,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                         } catch {
                             let alert = NSAlert()
                             alert.alertStyle = .warning
-                            alert.messageText = "Could not add custom model"
+                            alert.messageText = L10n.tr("alert.add_custom_model_error.title")
                             alert.informativeText = error.localizedDescription
                             alert.runModal()
                         }
@@ -6136,9 +6208,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let savedTranscript = lecture.map { libraryStore.readTranscript(for: $0) } ?? ""
         let displayed = lastTranscriptText
         let isRecording = recorder != nil && isViewingActiveRecording
+        let effectiveDisplayed = TranscriptDrawerView.isLocalizedPlaceholderTranscript(displayed) ? "" : displayed
         let finished = MainWindowLayout.hasFinishedTranscript(
             savedTranscript: savedTranscript,
-            displayedTranscript: displayed,
+            displayedTranscript: effectiveDisplayed,
             isRecording: isRecording
         )
         let state = MainWindowLayout.transcriptEngineHeaderState(

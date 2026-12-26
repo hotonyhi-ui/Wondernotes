@@ -123,8 +123,8 @@ final class BackgroundNotifier: NSObject, UNUserNotificationCenterDelegate {
             return
         }
         let content = UNMutableNotificationContent()
-        content.title = "Silence detected"
-        content.body = "No playback audio detected — check volume or output."
+        content.title = L10n.tr("notification.silence.title")
+        content.body = L10n.tr("notification.silence.body")
         let request = UNNotificationRequest(
             identifier: "com.tony.lecturenotes.silence",
             content: content,
@@ -140,7 +140,7 @@ final class BackgroundNotifier: NSObject, UNUserNotificationCenterDelegate {
             return
         }
         let content = UNMutableNotificationContent()
-        content.title = "Note saved"
+        content.title = L10n.tr("notification.note_saved.title")
         content.body = URL(fileURLWithPath: notePath).lastPathComponent
         content.userInfo = ["notePath": notePath]
         let request = UNNotificationRequest(

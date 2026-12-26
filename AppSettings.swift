@@ -3,6 +3,10 @@ import Carbon
 import Foundation
 import ServiceManagement
 
+extension Notification.Name {
+    static let appLanguageDidChange = Notification.Name("com.tony.lecturenotes.appLanguageDidChange")
+}
+
 enum AppAppearance: String, CaseIterable {
     case system
     case light
@@ -10,9 +14,9 @@ enum AppAppearance: String, CaseIterable {
 
     var displayTitle: String {
         switch self {
-        case .system: return "System"
-        case .light: return "Light"
-        case .dark: return "Dark"
+        case .system: return L10n.tr("settings.appearance.system")
+        case .light: return L10n.tr("settings.appearance.light")
+        case .dark: return L10n.tr("settings.appearance.dark")
         }
     }
 
@@ -168,9 +172,9 @@ enum RecordingsCleanupPolicy: String, CaseIterable {
 
     var displayTitle: String {
         switch self {
-        case .olderThan7Days: return "Older than 7 days"
-        case .olderThan30Days: return "Older than 30 days"
-        case .allExceptLatest: return "All except latest"
+        case .olderThan7Days: return L10n.tr("settings.cleanup.older_7_days")
+        case .olderThan30Days: return L10n.tr("settings.cleanup.older_30_days")
+        case .allExceptLatest: return L10n.tr("settings.cleanup.all_except_latest")
         }
     }
 }
@@ -355,17 +359,17 @@ enum EditingToolbarMode: String, CaseIterable {
 
     var displayTitle: String {
         switch self {
-        case .top: return "Top Bar"
-        case .following: return "Following Selection"
-        case .hidden: return "Hidden"
+        case .top: return L10n.tr("settings.toolbar.mode.top")
+        case .following: return L10n.tr("settings.toolbar.mode.following")
+        case .hidden: return L10n.tr("settings.toolbar.mode.hidden")
         }
     }
 
     var modeDescription: String {
         switch self {
-        case .top: return "Always pinned above the Notes editor."
-        case .following: return "Hidden until you select text, then floats above the selection."
-        case .hidden: return "Toolbar hidden — use Markdown syntax, / commands, or keyboard shortcuts."
+        case .top: return L10n.tr("settings.toolbar.mode.top.desc")
+        case .following: return L10n.tr("settings.toolbar.mode.following.desc")
+        case .hidden: return L10n.tr("settings.toolbar.mode.hidden.desc")
         }
     }
 }
@@ -383,11 +387,13 @@ struct EditingToolbarPreferences: Equatable {
     var showBlocksInsertGroup: Bool = true
 }
 
-final class AppSettings {
+final class AppSettings: @unchecked Sendable {
+    static let shared = AppSettings()
     static var defaultVaultPath: String { NotesDestination.defaultFolderPath }
     static let defaultPinnedLanguageIDs = ["en_US", "zh_TW", "yue_HK", "auto"]
 
     private enum Keys {
+        static let appLanguage = "appLanguage"
         static let appearance = "appAppearance"
         static let showFloatingPillOnLaunch = "showFloatingMiniPill"
         static let notifySilenceDetected = "notifySilenceDetected"
@@ -433,6 +439,28 @@ final class AppSettings {
     ) {
         self.defaults = defaults
         self.environment = environment
+    }
+
+    var appLanguage: AppLanguage {
+        get {
+            guard let raw = defaults.string(forKey: Keys.appLanguage),
+                  let parsed = AppLanguage(rawValue: raw) else {
+                return .system
+            }
+            return parsed
+        }
+        set {
+            let previous = appLanguage
+            defaults.set(newValue.rawValue, forKey: Keys.appLanguage)
+            guard previous != newValue else { return }
+            if Thread.isMainThread {
+                NotificationCenter.default.post(name: .appLanguageDidChange, object: self)
+            } else {
+                DispatchQueue.main.async { [weak self] in
+                    NotificationCenter.default.post(name: .appLanguageDidChange, object: self)
+                }
+            }
+        }
     }
 
     var appearance: AppAppearance {

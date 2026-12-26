@@ -29,17 +29,17 @@ struct FloatingPillState: Equatable {
         case .recording, .paused:
             return elapsedText
         case .silenceDetected:
-            return "No audio \(elapsedText)"
+            return L10n.tr("menubar.no_audio_elapsed", elapsedText)
         case .makingNote(let s):
             return MenuBarState.compactMakingNoteLabel(s)
         case .recordingSaved:
-            return "Saved"
+            return L10n.tr("floating.saved")
         case .noteSaved:
-            return "Note saved"
+            return L10n.tr("notification.note_saved.title")
         case .problem:
-            return "Problem"
+            return L10n.tr("menubar.status.problem")
         case .idle:
-            return "Ready"
+            return L10n.tr("status.ready_short")
         }
     }
 }
@@ -498,6 +498,7 @@ final class FloatingPillController: NSObject, NSWindowDelegate, NSSplitViewDeleg
     private var isUpdatingTranscript = false
     private var isTranscriptPinned = true
     private var lastTranscriptIsLive = false
+    private var isNotesSaved = true
     private var resizeGeneration: Int = 0
     private var copyFeedbackGeneration: Int = 0
     private var lastState: FloatingPillState?
@@ -509,7 +510,7 @@ final class FloatingPillController: NSObject, NSWindowDelegate, NSSplitViewDeleg
     private let labelField = NSTextField(frame: NSRect(x: 29, y: 9, width: 120, height: 18))
     private let primaryButton = PillIconButton(frame: NSRect(x: 156, y: 6, width: 24, height: 24))
     private let stopButton = PillIconButton(frame: NSRect(x: 182, y: 6, width: 24, height: 24))
-    private let paneModeControl = NSSegmentedControl(labels: ["Split", "Live", "Notes"], trackingMode: .selectOne, target: nil, action: nil)
+    private let paneModeControl = NSSegmentedControl(labels: [L10n.tr("floating.pane.split"), L10n.tr("notes.mode.live"), L10n.tr("pane.notes")], trackingMode: .selectOne, target: nil, action: nil)
     private let expandButton = PillIconButton(frame: NSRect(x: 208, y: 6, width: 24, height: 24))
     private let collapseButton = PillIconButton(frame: NSRect(x: 234, y: 6, width: 24, height: 24))
     private let closeButton = PillIconButton(frame: NSRect(x: 260, y: 6, width: 22, height: 24))
@@ -520,20 +521,20 @@ final class FloatingPillController: NSObject, NSWindowDelegate, NSSplitViewDeleg
 
     private let transcriptWell = TranslucentGlassWell(frame: NSRect(x: 0, y: 0, width: 360, height: 180))
     private let transcriptHeaderView = NSView(frame: .zero)
-    private let transcriptTitleLabel = NSTextField(labelWithString: "Transcript")
-    private let jumpToLatestButton = HoverAwareButton(title: "Latest ↓", target: nil, action: nil)
+    private let transcriptTitleLabel = NSTextField(labelWithString: L10n.tr("pane.transcript"))
+    private let jumpToLatestButton = HoverAwareButton(title: L10n.tr("transcript.latest"), target: nil, action: nil)
     private let copyTranscriptButton = PillIconButton(frame: .zero)
     private let transcriptScrollView = NSScrollView(frame: .zero)
     private let transcriptTextView = NSTextView(frame: NSRect(x: 0, y: 0, width: 340, height: 150))
 
     private let notesWell = TranslucentGlassWell(frame: NSRect(x: 0, y: 0, width: 360, height: 180))
     private let notesHeaderView = NSView(frame: .zero)
-    private let notesTitleLabel = NSTextField(labelWithString: "My notes")
-    private let notesSavedLabel = NSTextField(labelWithString: "Auto-saved")
+    private let notesTitleLabel = NSTextField(labelWithString: L10n.tr("floating.my_notes"))
+    private let notesSavedLabel = NSTextField(labelWithString: L10n.tr("notes.auto_saved"))
     private let timestampButton = HoverAwareButton(title: "⌘T", target: nil, action: nil)
     private let notesScrollView = NSScrollView(frame: .zero)
     private let notesTextView = ObsidianMarkdownNotesTextView(frame: NSRect(x: 0, y: 0, width: 340, height: 150))
-    private let notesPlaceholderLabel = PassThroughLabel(labelWithString: "Type lecture notes here…")
+    private let notesPlaceholderLabel = PassThroughLabel(labelWithString: L10n.tr("floating.notes_placeholder"))
 
     var isVisible: Bool {
         panel.isVisible
@@ -707,10 +708,46 @@ final class FloatingPillController: NSObject, NSWindowDelegate, NSSplitViewDeleg
         if initialMode == .scratchpad {
             applyPaneMode()
         }
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAppLanguageDidChange),
+            name: .appLanguageDidChange,
+            object: nil
+        )
     }
 
     deinit {
         NotificationCenter.default.removeObserver(self)
+    }
+
+    @objc private func handleAppLanguageDidChange() {
+        refreshLocalization()
+    }
+
+    func refreshLocalization() {
+        paneModeControl.setLabel(L10n.tr("floating.pane.split"), forSegment: 0)
+        paneModeControl.setLabel(L10n.tr("notes.mode.live"), forSegment: 1)
+        paneModeControl.setLabel(L10n.tr("pane.notes"), forSegment: 2)
+        paneModeControl.toolTip = L10n.tr("floating.switch_layout")
+        transcriptTitleLabel.stringValue = L10n.tr("pane.transcript")
+        jumpToLatestButton.title = L10n.tr("transcript.latest")
+        jumpToLatestButton.toolTip = L10n.tr("floating.jump_latest_tooltip")
+        copyTranscriptButton.toolTip = L10n.tr("transcript.copy_accessibility")
+        notesTitleLabel.stringValue = L10n.tr("floating.my_notes")
+        notesSavedLabel.stringValue = isNotesSaved ? L10n.tr("notes.auto_saved") : L10n.tr("menubar.saving")
+        timestampButton.toolTip = L10n.tr("floating.insert_timestamp_tooltip")
+        notesPlaceholderLabel.stringValue = L10n.tr("floating.notes_placeholder")
+        collapseButton.toolTip = L10n.tr("floating.shrink_to_circle")
+        stopButton.toolTip = L10n.tr("menu.recording.stop")
+        applyLayout(forMode: mode, targetSize: panel.frame.size)
+        if let lastState {
+            update(lastState)
+        } else {
+            labelField.stringValue = L10n.tr("status.ready_short")
+            primaryButton.toolTip = L10n.tr("status.ready_short")
+            updateClickAreaTooltip()
+        }
     }
 
     // MARK: - Public Visibility & Mode API
@@ -847,7 +884,8 @@ final class FloatingPillController: NSObject, NSWindowDelegate, NSSplitViewDeleg
     }
 
     func setNotesSaved(_ saved: Bool) {
-        notesSavedLabel.stringValue = saved ? "Auto-saved" : "Saving…"
+        isNotesSaved = saved
+        notesSavedLabel.stringValue = saved ? L10n.tr("notes.auto_saved") : L10n.tr("menubar.saving")
     }
 
     func updateTranscript(_ text: String, isLive: Bool) {
@@ -904,7 +942,7 @@ final class FloatingPillController: NSObject, NSWindowDelegate, NSSplitViewDeleg
         if state.canPause {
             primaryMode = .pauseResume
             let pauseSymbol = state.isPaused ? "play.fill" : "pause.fill"
-            let pauseDesc = state.isPaused ? "Resume recording" : "Pause recording"
+            let pauseDesc = state.isPaused ? L10n.tr("floating.resume_recording") : L10n.tr("floating.pause_recording")
             primaryButton.image = makeIconImage(symbolName: pauseSymbol, accessibilityDescription: pauseDesc)
             primaryButton.toolTip = pauseDesc
             primaryButton.isEnabled = true
@@ -912,11 +950,11 @@ final class FloatingPillController: NSObject, NSWindowDelegate, NSSplitViewDeleg
             primaryMode = .start
             let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
                 .applying(NSImage.SymbolConfiguration(paletteColors: [.systemRed]))
-            let image = NSImage(systemSymbolName: "record.circle.fill", accessibilityDescription: "Start recording")?
+            let image = NSImage(systemSymbolName: "record.circle.fill", accessibilityDescription: L10n.tr("pill.start_recording"))?
                 .withSymbolConfiguration(config)
             image?.isTemplate = false
             primaryButton.image = image
-            primaryButton.toolTip = "Start recording"
+            primaryButton.toolTip = L10n.tr("pill.start_recording")
             primaryButton.isEnabled = true
         } else {
             primaryMode = .disabled
@@ -925,7 +963,7 @@ final class FloatingPillController: NSObject, NSWindowDelegate, NSSplitViewDeleg
             primaryButton.isEnabled = false
         }
 
-        stopButton.toolTip = "Stop recording"
+        stopButton.toolTip = L10n.tr("menu.recording.stop")
         stopButton.isEnabled = state.canStop
         timestampButton.isEnabled = state.canInsertTimestamp
     }
@@ -1082,7 +1120,7 @@ final class FloatingPillController: NSObject, NSWindowDelegate, NSSplitViewDeleg
         labelField.lineBreakMode = .byTruncatingTail
         labelField.usesSingleLineMode = true
         labelField.maximumNumberOfLines = 1
-        labelField.stringValue = "Ready"
+        labelField.stringValue = L10n.tr("status.ready_short")
         clickArea.addSubview(labelField)
 
         clickArea.onClick = { [weak self] in
@@ -1090,12 +1128,12 @@ final class FloatingPillController: NSObject, NSWindowDelegate, NSSplitViewDeleg
         }
         headerView.addSubview(clickArea)
 
-        configureIconButton(primaryButton, symbolName: "record.circle", accessibilityDescription: "Ready", action: #selector(handlePrimaryAction))
-        primaryButton.toolTip = "Ready"
+        configureIconButton(primaryButton, symbolName: "record.circle", accessibilityDescription: L10n.tr("status.ready_short"), action: #selector(handlePrimaryAction))
+        primaryButton.toolTip = L10n.tr("status.ready_short")
         primaryButton.isEnabled = false
         headerView.addSubview(primaryButton)
 
-        configureIconButton(stopButton, symbolName: "stop.fill", accessibilityDescription: "Stop recording", action: #selector(handleStopRecording))
+        configureIconButton(stopButton, symbolName: "stop.fill", accessibilityDescription: L10n.tr("menu.recording.stop"), action: #selector(handleStopRecording))
         stopButton.isEnabled = false
         headerView.addSubview(stopButton)
 
@@ -1103,32 +1141,32 @@ final class FloatingPillController: NSObject, NSWindowDelegate, NSSplitViewDeleg
         paneModeControl.segmentStyle = .automatic
         paneModeControl.target = self
         paneModeControl.action = #selector(handlePaneModeSegmentChanged)
-        paneModeControl.toolTip = "Switch scratchpad layout"
+        paneModeControl.toolTip = L10n.tr("floating.switch_layout")
         syncPaneModeControlSelection()
         headerView.addSubview(paneModeControl)
 
         configureIconButton(
             expandButton,
             symbolName: "chevron.down",
-            accessibilityDescription: "Expand scratchpad",
+            accessibilityDescription: L10n.tr("floating.expand_scratchpad"),
             action: #selector(handleExpandOrCollapseScratchpad),
             pointSize: 11
         )
-        expandButton.toolTip = "Expand scratchpad (⌃⌥N)"
+        expandButton.toolTip = L10n.tr("floating.expand_scratchpad_shortcut")
         headerView.addSubview(expandButton)
 
         configureIconButton(
             collapseButton,
             symbolName: "arrow.down.right.and.arrow.up.left",
-            accessibilityDescription: "Shrink to circle",
+            accessibilityDescription: L10n.tr("floating.shrink_to_circle"),
             action: #selector(handleCollapsePill),
             pointSize: 10
         )
-        collapseButton.toolTip = "Shrink to circle"
+        collapseButton.toolTip = L10n.tr("floating.shrink_to_circle")
         headerView.addSubview(collapseButton)
 
-        configureIconButton(closeButton, symbolName: "xmark", accessibilityDescription: "Hide mini-pill", action: #selector(handleHidePill))
-        closeButton.toolTip = "Hide mini-pill"
+        configureIconButton(closeButton, symbolName: "xmark", accessibilityDescription: L10n.tr("floating.hide_pill"), action: #selector(handleHidePill))
+        closeButton.toolTip = L10n.tr("floating.hide_pill")
         headerView.addSubview(closeButton)
     }
 
@@ -1151,7 +1189,7 @@ final class FloatingPillController: NSObject, NSWindowDelegate, NSSplitViewDeleg
         jumpToLatestButton.contentTintColor = .controlAccentColor
         jumpToLatestButton.target = self
         jumpToLatestButton.action = #selector(handleJumpToLatest)
-        jumpToLatestButton.toolTip = "Jump to latest transcript"
+        jumpToLatestButton.toolTip = L10n.tr("floating.jump_latest_tooltip")
         jumpToLatestButton.isHidden = true
         jumpToLatestButton.wantsLayer = true
         jumpToLatestButton.layer?.cornerRadius = 6
@@ -1161,11 +1199,11 @@ final class FloatingPillController: NSObject, NSWindowDelegate, NSSplitViewDeleg
         configureIconButton(
             copyTranscriptButton,
             symbolName: "doc.on.doc",
-            accessibilityDescription: "Copy transcript",
+            accessibilityDescription: L10n.tr("transcript.copy_accessibility"),
             action: #selector(handleCopyTranscript),
             pointSize: 10.5
         )
-        copyTranscriptButton.toolTip = "Copy transcript"
+        copyTranscriptButton.toolTip = L10n.tr("transcript.copy_accessibility")
         transcriptHeaderView.addSubview(copyTranscriptButton)
 
         transcriptScrollView.drawsBackground = false
@@ -1213,11 +1251,11 @@ final class FloatingPillController: NSObject, NSWindowDelegate, NSSplitViewDeleg
 
         timestampButton.isBordered = false
         timestampButton.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
-        timestampButton.image = makeIconImage(symbolName: "clock", accessibilityDescription: "Insert timestamp", pointSize: 10.5)
+        timestampButton.image = makeIconImage(symbolName: "clock", accessibilityDescription: L10n.tr("settings.shortcuts.in_app.insert_timestamp"), pointSize: 10.5)
         timestampButton.imagePosition = .imageLeading
         timestampButton.target = self
         timestampButton.action = #selector(handleTimestampButton)
-        timestampButton.toolTip = "Insert timestamp (⌘T)"
+        timestampButton.toolTip = L10n.tr("floating.insert_timestamp_tooltip")
         timestampButton.isEnabled = false
         timestampButton.wantsLayer = true
         timestampButton.layer?.cornerRadius = 6
@@ -1373,9 +1411,9 @@ final class FloatingPillController: NSObject, NSWindowDelegate, NSSplitViewDeleg
             closeButton.isHidden = false
             bodyContainer.isHidden = true
 
-            expandButton.image = makeIconImage(symbolName: "chevron.down", accessibilityDescription: "Expand scratchpad", pointSize: 11)
-            expandButton.toolTip = "Expand scratchpad (⌃⌥N)"
-            closeButton.toolTip = "Hide mini-pill"
+            expandButton.image = makeIconImage(symbolName: "chevron.down", accessibilityDescription: L10n.tr("floating.expand_scratchpad"), pointSize: 11)
+            expandButton.toolTip = L10n.tr("floating.expand_scratchpad_shortcut")
+            closeButton.toolTip = L10n.tr("floating.hide_pill")
         case .scratchpad:
             labelField.isHidden = false
             primaryButton.isHidden = false
@@ -1386,9 +1424,9 @@ final class FloatingPillController: NSObject, NSWindowDelegate, NSSplitViewDeleg
             closeButton.isHidden = false
             bodyContainer.isHidden = false
 
-            expandButton.image = makeIconImage(symbolName: "chevron.up", accessibilityDescription: "Collapse to mini-pill", pointSize: 11)
-            expandButton.toolTip = "Collapse to mini-pill"
-            closeButton.toolTip = "Hide floating scratchpad"
+            expandButton.image = makeIconImage(symbolName: "chevron.up", accessibilityDescription: L10n.tr("floating.collapse_to_pill"), pointSize: 11)
+            expandButton.toolTip = L10n.tr("floating.collapse_to_pill")
+            closeButton.toolTip = L10n.tr("floating.hide_scratchpad")
         }
 
         layoutContents(for: targetSize, mode: mode)
@@ -1649,25 +1687,25 @@ final class FloatingPillController: NSObject, NSWindowDelegate, NSSplitViewDeleg
 
     private func updateClickAreaTooltip() {
         if isCollapsed {
-            let summary = lastState.map(collapsedSummary(for:)) ?? "Ready"
-            clickArea.toolTip = "\(summary) — Click to expand"
+            let summary = lastState.map(collapsedSummary(for:)) ?? L10n.tr("status.ready_short")
+            clickArea.toolTip = L10n.tr("floating.click_to_expand", summary)
         } else if let state = lastState {
             clickArea.toolTip = state.statusText.isEmpty ? state.displayText : state.statusText
         } else {
-            clickArea.toolTip = "Show Wondernotes"
+            clickArea.toolTip = L10n.tr("menu.window.show")
         }
     }
 
     private func collapsedSummary(for state: FloatingPillState) -> String {
         switch state.phase {
         case .recording:
-            return state.elapsedText.isEmpty ? "Recording" : "Recording · \(state.elapsedText)"
+            return state.elapsedText.isEmpty ? L10n.tr("menubar.status.recording") : L10n.tr("sidebar.live.recording_elapsed", state.elapsedText)
         case .paused:
-            return state.elapsedText.isEmpty ? "Paused" : "Paused · \(state.elapsedText)"
+            return state.elapsedText.isEmpty ? L10n.tr("menubar.status.paused") : L10n.tr("sidebar.live.paused_elapsed", state.elapsedText)
         case .silenceDetected:
-            return state.elapsedText.isEmpty ? "No audio" : "No audio · \(state.elapsedText)"
+            return state.elapsedText.isEmpty ? L10n.tr("floating.no_audio") : L10n.tr("floating.no_audio_elapsed", state.elapsedText)
         case .idle:
-            if state.statusText.isEmpty || state.statusText == "Ready." {
+            if state.statusText.isEmpty || state.statusText == "Ready." || state.statusText == L10n.tr("status.ready") {
                 return state.displayText
             }
             return state.statusText

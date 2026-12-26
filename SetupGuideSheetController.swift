@@ -70,11 +70,11 @@ enum SetupGuideLogic {
     }
 
     static func permissionBadgeText(granted: Bool) -> String {
-        granted ? "Allowed" : "Permission Needed"
+        granted ? L10n.tr("permission.badge.allowed") : L10n.tr("setup.permission_needed")
     }
 
     static func primaryPermissionButtonTitle(granted: Bool) -> String {
-        granted ? "Continue" : "Allow & Open System Settings"
+        granted ? L10n.tr("common.continue") : L10n.tr("setup.allow_open_settings")
     }
 
     static func preferredCloudFolder(from detected: [DetectedCloudFolder]) -> DetectedCloudFolder? {
@@ -213,6 +213,8 @@ final class SetupGuideSheetController: NSWindowController {
 
     private var didComplete = false
     private var appActivationObserver: NSObjectProtocol?
+    private var languageChangeObserver: NSObjectProtocol?
+    private var lastFeedbackMessage: String?
     private var contentContainer = NSView()
     private var permissionBadge: SetupGuideBadgeView?
     private var statusFeedbackLabel: NSTextField?
@@ -242,7 +244,7 @@ final class SetupGuideSheetController: NSWindowController {
             backing: .buffered,
             defer: false
         )
-        window.title = "Wondernotes Setup"
+        window.title = L10n.tr("setup.window.title")
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false
@@ -261,6 +263,13 @@ final class SetupGuideSheetController: NSWindowController {
         ) { [weak self] _ in
             self?.handleAppDidBecomeActive()
         }
+        languageChangeObserver = NotificationCenter.default.addObserver(
+            forName: .appLanguageDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshLocalization()
+        }
     }
 
     @available(*, unavailable)
@@ -272,6 +281,14 @@ final class SetupGuideSheetController: NSWindowController {
         if let observer = appActivationObserver {
             NotificationCenter.default.removeObserver(observer)
         }
+        if let observer = languageChangeObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+    func refreshLocalization() {
+        window?.title = L10n.tr("setup.window.title")
+        renderCurrentStep(feedbackMessage: lastFeedbackMessage)
     }
 
     // MARK: - Actions & Testable Entry Points
@@ -346,7 +363,9 @@ final class SetupGuideSheetController: NSWindowController {
 
         updateBadge(for: permissionBadge, granted: false)
         if userInitiated {
-            statusFeedbackLabel?.stringValue = "Not enabled yet. Turn on Wondernotes in System Settings, then click Quit & Reopen (or quit with ⌘Q and reopen)."
+            let msg = L10n.tr("setup.permission.not_enabled_feedback")
+            lastFeedbackMessage = msg
+            statusFeedbackLabel?.stringValue = msg
             statusFeedbackLabel?.isHidden = false
         }
     }
@@ -401,6 +420,7 @@ final class SetupGuideSheetController: NSWindowController {
     // MARK: - Rendering
 
     private func renderCurrentStep(feedbackMessage: String?) {
+        lastFeedbackMessage = feedbackMessage
         contentContainer.subviews.forEach { $0.removeFromSuperview() }
         permissionBadge = nil
         statusFeedbackLabel = nil
@@ -450,7 +470,7 @@ final class SetupGuideSheetController: NSWindowController {
         headerRow.alignment = .firstBaseline
         headerRow.translatesAutoresizingMaskIntoConstraints = false
 
-        let headerTitle = NSTextField(labelWithString: isWelcome ? "Welcome to Wondernotes" : "Allow Mac Audio Recording")
+        let headerTitle = NSTextField(labelWithString: isWelcome ? L10n.tr("setup.welcome") : L10n.tr("setup.allow_mac_audio"))
         headerTitle.font = .systemFont(ofSize: 18, weight: .semibold)
         headerTitle.textColor = .labelColor
         headerRow.addArrangedSubview(headerTitle)
@@ -460,7 +480,7 @@ final class SetupGuideSheetController: NSWindowController {
         headerRow.addArrangedSubview(spacer)
 
         if isWelcome {
-            let stepLabel = NSTextField(labelWithString: "Step 1 of 2")
+            let stepLabel = NSTextField(labelWithString: L10n.tr("setup.step_1_of_2"))
             stepLabel.font = .systemFont(ofSize: 12, weight: .medium)
             stepLabel.textColor = .secondaryLabelColor
             headerRow.addArrangedSubview(stepLabel)
@@ -477,13 +497,13 @@ final class SetupGuideSheetController: NSWindowController {
         statusRow.translatesAutoresizingMaskIntoConstraints = false
 
         if isWelcome {
-            let subTitle = NSTextField(labelWithString: "Allow Mac Audio Recording")
+            let subTitle = NSTextField(labelWithString: L10n.tr("setup.allow_mac_audio"))
             subTitle.font = .systemFont(ofSize: 14, weight: .semibold)
             subTitle.textColor = .labelColor
             statusRow.addArrangedSubview(subTitle)
         } else {
             let subTitle = NSTextField(
-                labelWithString: showAlreadyGrantedState ? "Mac audio recording is ready" : "Permission required before recording"
+                labelWithString: showAlreadyGrantedState ? L10n.tr("setup.mac_audio_ready") : L10n.tr("setup.permission_required_before_recording")
             )
             subTitle.font = .systemFont(ofSize: 13.5, weight: .medium)
             subTitle.textColor = .secondaryLabelColor
@@ -497,8 +517,8 @@ final class SetupGuideSheetController: NSWindowController {
 
         // Plain-language explanation
         let bodyCopy = showAlreadyGrantedState
-            ? "Wondernotes already has permission to record audio playing on your Mac. It never records your screen and never turns on your microphone."
-            : "Wondernotes records audio playing on your Mac (like lectures, videos, or Zoom). It never records your screen and never turns on your microphone."
+            ? L10n.tr("setup.permission.body_granted")
+            : L10n.tr("setup.permission.body_needed")
         let bodyLabel = makeWrappingLabel(bodyCopy, fontSize: 12.5, color: .secondaryLabelColor)
         rootStack.addArrangedSubview(bodyLabel)
         bodyLabel.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
@@ -525,9 +545,9 @@ final class SetupGuideSheetController: NSWindowController {
             ])
 
             let steps: [String] = [
-                "1. Click \"Allow & Open System Settings\" below.",
-                "2. Turn ON the switch next to Wondernotes (or click + to add Wondernotes from Applications).",
-                "3. When macOS asks, click \"Quit & Reopen\".",
+                L10n.tr("setup.permission.step1"),
+                L10n.tr("setup.permission.step2"),
+                L10n.tr("setup.permission.step3"),
             ]
             for step in steps {
                 let rowLabel = makeWrappingLabel(step, fontSize: 12.5, color: .labelColor)
@@ -540,8 +560,8 @@ final class SetupGuideSheetController: NSWindowController {
 
             // Secondary tip
             let tipText = isWelcome
-                ? "Already turned it on? Quit Wondernotes (⌘Q) and open it again — setup will continue on Step 2."
-                : "Already turned on after an update? Toggle Wondernotes off and back on, then quit (⌘Q) and reopen."
+                ? L10n.tr("setup.permission.tip_welcome")
+                : L10n.tr("setup.permission.tip_update")
             let tipLabel = makeWrappingLabel(tipText, fontSize: 11.5, color: .tertiaryLabelColor)
             rootStack.addArrangedSubview(tipLabel)
             tipLabel.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
@@ -566,14 +586,14 @@ final class SetupGuideSheetController: NSWindowController {
             spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
             buttonRow.addArrangedSubview(spacer)
 
-            let openBtn = makeButton(title: "Open System Settings", action: #selector(handleOpenSettingsOnlyClick))
+            let openBtn = makeButton(title: L10n.tr("settings.general.open_system_settings"), action: #selector(handleOpenSettingsOnlyClick))
             buttonRow.addArrangedSubview(openBtn)
 
-            let doneBtn = makeButton(title: "Done", action: #selector(handleDoneClick), isPrimary: true)
+            let doneBtn = makeButton(title: L10n.tr("common.done"), action: #selector(handleDoneClick), isPrimary: true)
             buttonRow.addArrangedSubview(doneBtn)
         } else {
             let skipBtn = makeButton(
-                title: isWelcome ? "Skip for now" : "Not Now",
+                title: isWelcome ? L10n.tr("setup.skip_for_now") : L10n.tr("setup.not_now"),
                 action: #selector(handleSkipOrCancelClick)
             )
             buttonRow.addArrangedSubview(skipBtn)
@@ -582,7 +602,7 @@ final class SetupGuideSheetController: NSWindowController {
             spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
             buttonRow.addArrangedSubview(spacer)
 
-            let checkBtn = makeButton(title: "Check Again", action: #selector(handleCheckAgainClick))
+            let checkBtn = makeButton(title: L10n.tr("setup.check_again"), action: #selector(handleCheckAgainClick))
             buttonRow.addArrangedSubview(checkBtn)
 
             let primaryBtn = makeButton(
@@ -604,7 +624,7 @@ final class SetupGuideSheetController: NSWindowController {
         headerRow.alignment = .firstBaseline
         headerRow.translatesAutoresizingMaskIntoConstraints = false
 
-        let headerTitle = NSTextField(labelWithString: "Welcome to Wondernotes")
+        let headerTitle = NSTextField(labelWithString: L10n.tr("setup.welcome"))
         headerTitle.font = .systemFont(ofSize: 18, weight: .semibold)
         headerTitle.textColor = .labelColor
         headerRow.addArrangedSubview(headerTitle)
@@ -613,7 +633,7 @@ final class SetupGuideSheetController: NSWindowController {
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         headerRow.addArrangedSubview(spacer)
 
-        let stepLabel = NSTextField(labelWithString: "Step 2 of 2")
+        let stepLabel = NSTextField(labelWithString: L10n.tr("setup.step_2_of_2"))
         stepLabel.font = .systemFont(ofSize: 12, weight: .medium)
         stepLabel.textColor = .secondaryLabelColor
         headerRow.addArrangedSubview(stepLabel)
@@ -623,7 +643,7 @@ final class SetupGuideSheetController: NSWindowController {
 
         if permissionConfirmed {
             let confirmBadge = SetupGuideBadgeView(
-                text: "✓ Mac audio recording is ready",
+                text: L10n.tr("setup.mac_audio_ready_check"),
                 background: MainWindowTheme.stateSaved.withAlphaComponent(0.14),
                 foreground: MainWindowTheme.stateSaved,
                 border: MainWindowTheme.stateSaved.withAlphaComponent(0.32)
@@ -631,13 +651,13 @@ final class SetupGuideSheetController: NSWindowController {
             rootStack.addArrangedSubview(confirmBadge)
         }
 
-        let heading = NSTextField(labelWithString: "Where should your notes be saved?")
+        let heading = NSTextField(labelWithString: L10n.tr("setup.folder.heading"))
         heading.font = .systemFont(ofSize: 14.5, weight: .semibold)
         heading.textColor = .labelColor
         rootStack.addArrangedSubview(heading)
 
         let subtitle = makeWrappingLabel(
-            "Notes are saved as plain Markdown files you own. You can change this anytime in Settings.",
+            L10n.tr("setup.folder.subtitle"),
             fontSize: 12.5,
             color: .secondaryLabelColor
         )
@@ -665,7 +685,7 @@ final class SetupGuideSheetController: NSWindowController {
         ])
 
         let defaultBtn = makeButton(
-            title: "Use Documents/Lecture Notes (Recommended)",
+            title: L10n.tr("setup.folder.use_default"),
             action: #selector(handleUseDefaultFolderClick),
             isPrimary: true
         )
@@ -674,7 +694,7 @@ final class SetupGuideSheetController: NSWindowController {
 
         if let cloud = detectedCloudFolder {
             let cloudBtn = makeButton(
-                title: "Use \(cloud.provider.displayName)",
+                title: L10n.tr("setup.folder.use_cloud", cloud.provider.displayName),
                 action: #selector(handleUseCloudFolderClick)
             )
             choicesStack.addArrangedSubview(cloudBtn)
@@ -682,7 +702,7 @@ final class SetupGuideSheetController: NSWindowController {
         }
 
         let customBtn = makeButton(
-            title: "Choose Another Folder…",
+            title: L10n.tr("setup.folder.choose_another"),
             action: #selector(handleChooseCustomFolderClick)
         )
         choicesStack.addArrangedSubview(customBtn)

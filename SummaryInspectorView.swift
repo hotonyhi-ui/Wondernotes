@@ -138,7 +138,7 @@ final class SummaryInspectorView: NSView {
         ]
     }
 
-    private let titleLabel = NSTextField(labelWithString: "Summary")
+    private let titleLabel = NSTextField(labelWithString: L10n.tr("summary.title"))
     private let leftBorderView = NSView()
     private let scrollView = NSScrollView()
     private let savedPathLabel = NSTextField(labelWithString: "")
@@ -146,6 +146,9 @@ final class SummaryInspectorView: NSView {
     private let secondaryActionsRow = NSStackView()
     private var isCompactActionLayout: Bool?
     private var isObsidianInstalled: Bool = false
+    private var currentSavedPath: String?
+    private var isShowingCopiedFeedback: Bool = false
+    private var languageChangeObserver: NSObjectProtocol?
 
     override var intrinsicContentSize: NSSize {
         NSSize(width: Self.preferredWidth, height: NSView.noIntrinsicMetric)
@@ -153,30 +156,36 @@ final class SummaryInspectorView: NSView {
 
     override init(frame frameRect: NSRect) {
         summaryTextView = OverlayAwareSummaryTextView()
-        emptyLabel = NSTextField(wrappingLabelWithString: "No summary yet.\n\nRecord a lecture and click Make note to generate a styled Markdown summary here.")
-        closeButton = NSButton(title: "Close", target: nil, action: nil)
-        copyMarkdownButton = SummaryChipButton(title: "Copy MD", target: nil, action: nil)
-        openNoteButton = SummaryChipButton(title: "Open note", target: nil, action: nil)
-        exportPDFButton = SummaryChipButton(title: "PDF", target: nil, action: nil)
-        exportWordButton = SummaryChipButton(title: "Word", target: nil, action: nil)
+        emptyLabel = NSTextField(wrappingLabelWithString: L10n.tr("summary.empty"))
+        closeButton = NSButton(title: L10n.tr("common.close"), target: nil, action: nil)
+        copyMarkdownButton = SummaryChipButton(title: L10n.tr("summary.copy_md"), target: nil, action: nil)
+        openNoteButton = SummaryChipButton(title: L10n.tr("summary.open_note"), target: nil, action: nil)
+        exportPDFButton = SummaryChipButton(title: L10n.tr("export.format.pdf"), target: nil, action: nil)
+        exportWordButton = SummaryChipButton(title: L10n.tr("export.format.word"), target: nil, action: nil)
         openObsidianButton = SummaryChipButton(title: "Obsidian", target: nil, action: nil)
-        revealFinderButton = SummaryChipButton(title: "Finder", target: nil, action: nil)
+        revealFinderButton = SummaryChipButton(title: L10n.tr("common.finder"), target: nil, action: nil)
         super.init(frame: frameRect)
         setup()
     }
 
     required init?(coder: NSCoder) {
         summaryTextView = OverlayAwareSummaryTextView()
-        emptyLabel = NSTextField(wrappingLabelWithString: "No summary yet.\n\nRecord a lecture and click Make note to generate a styled Markdown summary here.")
-        closeButton = NSButton(title: "Close", target: nil, action: nil)
-        copyMarkdownButton = SummaryChipButton(title: "Copy MD", target: nil, action: nil)
-        openNoteButton = SummaryChipButton(title: "Open note", target: nil, action: nil)
-        exportPDFButton = SummaryChipButton(title: "PDF", target: nil, action: nil)
-        exportWordButton = SummaryChipButton(title: "Word", target: nil, action: nil)
+        emptyLabel = NSTextField(wrappingLabelWithString: L10n.tr("summary.empty"))
+        closeButton = NSButton(title: L10n.tr("common.close"), target: nil, action: nil)
+        copyMarkdownButton = SummaryChipButton(title: L10n.tr("summary.copy_md"), target: nil, action: nil)
+        openNoteButton = SummaryChipButton(title: L10n.tr("summary.open_note"), target: nil, action: nil)
+        exportPDFButton = SummaryChipButton(title: L10n.tr("export.format.pdf"), target: nil, action: nil)
+        exportWordButton = SummaryChipButton(title: L10n.tr("export.format.word"), target: nil, action: nil)
         openObsidianButton = SummaryChipButton(title: "Obsidian", target: nil, action: nil)
-        revealFinderButton = SummaryChipButton(title: "Finder", target: nil, action: nil)
+        revealFinderButton = SummaryChipButton(title: L10n.tr("common.finder"), target: nil, action: nil)
         super.init(coder: coder)
         setup()
+    }
+
+    deinit {
+        if let observer = languageChangeObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
     }
 
     func setSummaryMarkdownEmpty(_ isEmpty: Bool) {
@@ -184,8 +193,9 @@ final class SummaryInspectorView: NSView {
     }
 
     func setSavedPath(_ path: String?) {
+        currentSavedPath = path
         if let path, !path.isEmpty {
-            savedPathLabel.stringValue = "Saved to \(path)"
+            savedPathLabel.stringValue = L10n.tr("summary.saved_to", path)
             savedPathLabel.isHidden = false
         } else {
             savedPathLabel.stringValue = ""
@@ -211,8 +221,32 @@ final class SummaryInspectorView: NSView {
     }
 
     func setCopyMarkdownTitle(_ title: String) {
+        isShowingCopiedFeedback = (title != L10n.tr("summary.copy_md"))
         copyMarkdownButton.title = title
         refreshChipAppearance(copyMarkdownButton)
+    }
+
+    func refreshLocalization() {
+        titleLabel.stringValue = L10n.tr("summary.title")
+        emptyLabel.stringValue = L10n.tr("summary.empty")
+        closeButton.title = L10n.tr("common.close")
+        closeButton.setAccessibilityLabel(L10n.tr("summary.close_accessibility"))
+        closeButton.toolTip = L10n.tr("common.close")
+        if !isShowingCopiedFeedback {
+            copyMarkdownButton.title = L10n.tr("summary.copy_md")
+        }
+        copyMarkdownButton.toolTip = L10n.tr("common.copy")
+        openNoteButton.title = L10n.tr("summary.open_note")
+        openNoteButton.toolTip = L10n.tr("summary.open_note")
+        exportPDFButton.title = L10n.tr("export.format.pdf")
+        exportPDFButton.toolTip = L10n.tr("export.format.pdf")
+        exportWordButton.title = L10n.tr("export.format.word")
+        exportWordButton.toolTip = L10n.tr("export.format.word")
+        openObsidianButton.toolTip = "Obsidian"
+        revealFinderButton.title = L10n.tr("common.finder")
+        revealFinderButton.toolTip = L10n.tr("common.finder")
+        setSavedPath(currentSavedPath)
+        refreshActionChips()
     }
 
     private func setup() {
@@ -229,10 +263,10 @@ final class SummaryInspectorView: NSView {
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         addSubview(titleLabel)
 
-        configureTextButton(closeButton, title: "Close", color: .secondaryLabelColor)
+        configureTextButton(closeButton, title: L10n.tr("common.close"), color: .secondaryLabelColor)
         closeButton.target = self
         closeButton.action = #selector(handleClose)
-        closeButton.setAccessibilityLabel("Close summary")
+        closeButton.setAccessibilityLabel(L10n.tr("summary.close_accessibility"))
         addSubview(closeButton)
 
         configureChip(copyMarkdownButton, action: #selector(handleCopyMarkdown))
@@ -328,6 +362,14 @@ final class SummaryInspectorView: NSView {
             savedPathLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
             savedPathLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -16),
         ])
+
+        languageChangeObserver = NotificationCenter.default.addObserver(
+            forName: .appLanguageDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshLocalization()
+        }
     }
 
     override func layout() {

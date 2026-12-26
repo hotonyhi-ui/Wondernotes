@@ -12,6 +12,8 @@ EXPECTED_REQ='designated => identifier "com.tony.lecturenotes" and certificate r
 echo "Compiling LectureNotesApp.swift (with helpers) -> lecture-notes-app..."
 swiftc -O -DWONDERNOTES_RELEASE -parse-as-library -target arm64-apple-macos26.0 \
   "$ROOT/LectureNotesApp.swift" \
+  "$ROOT/AppLanguage.swift" \
+  "$ROOT/L10n.swift" \
   "$ROOT/AppSettings.swift" \
   "$ROOT/NotesDestination.swift" \
   "$ROOT/KeychainHelper.swift" \
@@ -65,6 +67,8 @@ cp "$ROOT/asr-catalog.json" "$APP_BUNDLE/Contents/Resources/asr-catalog.json"
 cp "$ROOT/lecture-recorder" "$APP_BUNDLE/Contents/Resources/lecture-recorder"
 cp "$ROOT/transcribe-recording" "$APP_BUNDLE/Contents/Resources/transcribe-recording"
 cp "$ROOT/summarize-transcript" "$APP_BUNDLE/Contents/Resources/summarize-transcript"
+rm -rf "$APP_BUNDLE/Contents/Resources/"*.lproj
+cp -R "$ROOT/Resources/"*.lproj "$APP_BUNDLE/Contents/Resources/"
 if [[ -f "$ROOT/AppIcon.icns" ]]; then
   cp "$ROOT/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 fi
