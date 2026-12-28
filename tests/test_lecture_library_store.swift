@@ -325,6 +325,39 @@ private func testTrashLecturePreservesObsidianNote() throws {
     print("PASS: trashLecture moves local sidecars & preserves Obsidian note")
 }
 
+private func testTitledDraftSurvivesReloadWithoutSidecarFiles() throws {
+    let dir = try makeTempDir(prefix: "ll-draft")
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let store = LectureLibraryStore(recordingsDirectory: dir)
+    let stamp = store.makeUniqueLectureStampID(now: Date(timeIntervalSince1970: 1_766_200_000))
+    expect(LectureLibraryStore.isLectureStampStem(stamp), "draft id uses the lecture stamp format")
+    store.upsertLecture(LectureRecord(
+        id: stamp,
+        title: "Draft lecture title",
+        spaceID: nil,
+        createdAt: Date(),
+        updatedAt: Date(),
+        durationSeconds: 0,
+        audioFileName: nil,
+        notesFileName: nil,
+        transcriptFileName: nil,
+        summaryFileName: nil
+    ))
+
+    let reloaded = LectureLibraryStore(recordingsDirectory: dir)
+    reloaded.loadAndReconcile()
+    expectEqual(reloaded.lectures.count, 1, "titled draft without sidecar files should survive reload")
+    expectEqual(reloaded.lectures[0].title, "Draft lecture title", "draft title should persist")
+    expectEqual(
+        reloaded.filteredLectures(filter: .all, query: "Draft lecture").map(\.id),
+        [stamp],
+        "search should find a persisted draft title"
+    )
+
+    print("PASS: titled draft survives reload")
+}
+
 private func testRecordingsStorageHelperExcludesLibraryJSON() throws {
     let dir = try makeTempDir(prefix: "ll-helper")
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -379,7 +412,8 @@ struct LectureLibraryStoreTests {
         try testSpaceCRUDAndNonDestructiveDelete()
         try testFullTextSearchCacheAndGrouping()
         try testTrashLecturePreservesObsidianNote()
+        try testTitledDraftSurvivesReloadWithoutSidecarFiles()
         try testRecordingsStorageHelperExcludesLibraryJSON()
-        print("ALL 7 TESTS PASSED")
+        print("ALL 8 TESTS PASSED")
     }
 }

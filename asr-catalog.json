@@ -215,23 +215,23 @@
         {
           "filename": "granite-speech-5.0-2b-Q8_0.gguf",
           "role": "model",
-          "url": null,
-          "sizeBytes": 1955000000,
-          "sha256": null
+          "url": "https://huggingface.co/ibm-granite/granite-speech-5.0-2b-GGUF/resolve/main/granite-speech-5.0-2b-Q8_0.gguf",
+          "sizeBytes": 1956155104,
+          "sha256": "4972786fa455b71ee1f020e8ae1b147ca6cd2b1e5b0818048011d7f1da242790"
         },
         {
           "filename": "mmproj-model-f16.gguf",
           "role": "mmproj",
-          "url": null,
-          "sizeBytes": 1158000000,
-          "sha256": null
+          "url": "https://huggingface.co/ibm-granite/granite-speech-5.0-2b-GGUF/resolve/main/mmproj-model-f16.gguf",
+          "sizeBytes": 1159354752,
+          "sha256": "c0d108e1a3cf345b22c411245fc2762319f1c6b6e56bb15bdffe748c9342ca7d"
         }
       ],
       "supportedLanguages": ["en_US"],
       "fastLiveEligible": false,
-      "diskSizeBytes": 3113000000,
-      "downloadable": false,
-      "summary": "High-accuracy local English model via llama-server (pre-installed)."
+      "diskSizeBytes": 3115509856,
+      "downloadable": true,
+      "summary": "High-accuracy local English model via llama-server."
     },
     {
       "id": "qwen3-asr-1.7b-yue-hk",
@@ -250,23 +250,23 @@
         {
           "filename": "Qwen3-ASR-1.7B-Cantonese-HK.Q6_K_H.gguf",
           "role": "model",
-          "url": null,
-          "sizeBytes": 1480000000,
-          "sha256": null
+          "url": "https://huggingface.co/koelony/Qwen3-ASR-1.7B-Cantonese-HK-GGUF/resolve/main/Qwen3-ASR-1.7B-Cantonese-HK.Q6_K_H.gguf",
+          "sizeBytes": 1507332032,
+          "sha256": "efb725897337513064008e52b9c3fe75aaaafa7c05967c462b28fe2c5b93318e"
         },
         {
           "filename": "Qwen3-ASR-1.7B-Cantonese-HK.mmproj-Q8_0.gguf",
           "role": "mmproj",
-          "url": null,
-          "sizeBytes": 355000000,
-          "sha256": null
+          "url": "https://huggingface.co/koelony/Qwen3-ASR-1.7B-Cantonese-HK-GGUF/resolve/main/Qwen3-ASR-1.7B-Cantonese-HK.mmproj-Q8_0.gguf",
+          "sizeBytes": 355709216,
+          "sha256": "41335001caef035a1fd426a5409b4825a5804b0908937cf73e64d1b2a30745b5"
         }
       ],
       "supportedLanguages": ["yue_HK"],
       "fastLiveEligible": false,
-      "diskSizeBytes": 1835000000,
-      "downloadable": false,
-      "summary": "Local Hong Kong Cantonese & mixed English+yue model (pre-installed)."
+      "diskSizeBytes": 1863041248,
+      "downloadable": true,
+      "summary": "Local Hong Kong Cantonese & mixed English+yue model."
     },
     {
       "id": "qwen3-asr-1.7b",

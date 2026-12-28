@@ -590,7 +590,7 @@ private final class DrawerResizeHandleView: NSView {
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDelegate, NSTextFieldDelegate, NSPopoverDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDelegate, NSTextFieldDelegate, NSPopoverDelegate, NSMenuItemValidation {
     private static let defaultSidebarWidth: CGFloat = SpacesSidebarView.preferredWidth
     private static let minSidebarWidth: CGFloat = SpacesSidebarView.minWidth
     private static let maxSidebarWidth: CGFloat = SpacesSidebarView.maxWidth
@@ -712,6 +712,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private var notesSaveWorkItem: DispatchWorkItem?
     private var liveNotesSaveWorkItem: DispatchWorkItem?
     private var titleSaveWorkItem: DispatchWorkItem?
+    private var windowWidthBeforeSummaryOpen: CGFloat?
+    private var windowOriginBeforeSummaryOpen: NSPoint?
     private var hasSavedScratchpadNotes = false
     private var isSyncingNotes = false
     private var isSyncingTitle = false
@@ -1696,6 +1698,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         registerConfiguredScratchpadHotKey()
         window.initialFirstResponder = noteTitleField
         window.makeKeyAndOrderFront(nil)
+        clampMainWindowToVisibleScreen()
         window.makeFirstResponder(nil)
         NSApp.activate(ignoringOtherApps: true)
         updateMenuBar()
@@ -1712,6 +1715,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         }
         populateLanguagePopup(supportedIds: [])
         loadLanguageOptions()
+        if selectedLectureID == nil, let newest = libraryStore.lectures.first {
+            selectLecture(id: newest.id)
+        }
         startServerPollTimer()
         refreshServerStatus()
         #if !WONDERNOTES_RELEASE
@@ -2002,6 +2008,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let recordingItem = NSMenuItem()
         mainMenu.addItem(recordingItem)
         let recordingMenu = NSMenu(title: L10n.tr("menu.recording"))
+        recordingMenu.autoenablesItems = true
         let stopItem = NSMenuItem(title: L10n.tr("menu.recording.stop"), action: #selector(stopRecording), keyEquivalent: "S")
         stopItem.keyEquivalentModifierMask = [.command, .shift]
         stopItem.target = self
@@ -2047,8 +2054,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         return false
     }
 
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(stopRecording) {
+            return recorder?.isRunning == true && canStopRecording
+        }
+        if menuItem.action == #selector(insertTimestamp) {
+            let recording = recorder?.isRunning == true
+            return recording && (isViewingActiveRecording || floatingPill?.isKeyWindow == true)
+        }
+        return true
+    }
+
+    func windowDidChangeScreen(_ notification: Notification) {
+        clampMainWindowToVisibleScreen()
+    }
+
     func windowDidResize(_ notification: Notification) {
-        guard let window else { return }
+        guard let window, sidebarWidthConstraint != nil, drawerWidthConstraint != nil, summaryWidthConstraint != nil else { return }
         let windowWidth = window.contentView?.bounds.width ?? window.frame.width
         // Keep currentSidebarWidth/currentDrawerWidth/currentSummaryWidth intact so re-widening restores preferred widths.
         let reservedSummaryWidth = isSummaryOpen ? Self.minSummaryWidth : 0
@@ -3845,6 +3867,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             settingsWindowController?.focusSearchField()
             return
         }
+        flushDisplayedEdits()
         if !isSidebarOpen {
             setSpacesSidebarOpen(true, animated: false)
         }
@@ -3969,15 +3992,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         setSummaryInspectorOpen(!isSummaryOpen, animated: true)
     }
 
+    private func clampMainWindowToVisibleScreen() {
+        guard let window else { return }
+        let visibleFrame = (window.screen ?? NSScreen.main)?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
+        window.maxSize = NSSize(width: visibleFrame.width, height: visibleFrame.height)
+        var frame = window.frame
+        var changed = false
+        if frame.width > visibleFrame.width {
+            frame.size.width = visibleFrame.width
+            changed = true
+        }
+        if frame.height > visibleFrame.height {
+            frame.size.height = visibleFrame.height
+            changed = true
+        }
+        if frame.maxX > visibleFrame.maxX {
+            frame.origin.x = visibleFrame.maxX - frame.width
+            changed = true
+        }
+        if frame.minX < visibleFrame.minX {
+            frame.origin.x = visibleFrame.minX
+            changed = true
+        }
+        if frame.maxY > visibleFrame.maxY {
+            frame.origin.y = visibleFrame.maxY - frame.height
+            changed = true
+        }
+        if frame.minY < visibleFrame.minY {
+            frame.origin.y = visibleFrame.minY
+            changed = true
+        }
+        if changed {
+            window.setFrame(frame, display: true)
+        }
+    }
+
     private func setSummaryInspectorOpen(_ opening: Bool, animated: Bool) {
         guard opening != isSummaryOpen else { return }
+        if opening {
+            windowWidthBeforeSummaryOpen = window.frame.width
+            windowOriginBeforeSummaryOpen = window.frame.origin
+        }
         isSummaryOpen = opening
 
         let otherOpenWidth = (isSidebarOpen ? sidebarWidthConstraint.constant : 0) + occupiedTranscriptWidth
         let toggleSummaryWidth = opening ? currentSummaryWidth : summaryWidthConstraint.constant
         let visibleFrame = (window.screen ?? NSScreen.main)?.visibleFrame
             ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let nextFrame = WindowFrameHelper.clampedFrameForSideToggle(
+        var nextFrame = WindowFrameHelper.clampedFrameForSideToggle(
             currentFrame: window.frame,
             opening: opening,
             paneWidth: toggleSummaryWidth,
@@ -3986,6 +4049,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             visibleFrame: visibleFrame,
             anchorRightEdge: false
         )
+        if !opening, let previousWidth = windowWidthBeforeSummaryOpen {
+            nextFrame.size.width = min(previousWidth, visibleFrame.width)
+            if let previousOrigin = windowOriginBeforeSummaryOpen {
+                nextFrame.origin.x = previousOrigin.x
+            }
+            if nextFrame.maxX > visibleFrame.maxX {
+                nextFrame.origin.x = visibleFrame.maxX - nextFrame.width
+            }
+            if nextFrame.minX < visibleFrame.minX {
+                nextFrame.origin.x = visibleFrame.minX
+            }
+            windowWidthBeforeSummaryOpen = nil
+            windowOriginBeforeSummaryOpen = nil
+        }
         window.minSize = NSSize(
             width: MainWindowLayout.minWindowWidth(
                 sidebarOpen: isSidebarOpen,
@@ -4008,7 +4085,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             )
             : 0
         summaryInspectorButton.isActiveHighlight = opening
+        window.maxSize = NSSize(width: visibleFrame.width, height: visibleFrame.height)
         window.setFrame(nextFrame, display: true, animate: animated)
+        clampMainWindowToVisibleScreen()
+        windowDidResize(Notification(name: NSWindow.didResizeNotification, object: window))
     }
 
     @objc private func toggleEnginePopover() {
@@ -4341,6 +4421,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     }
 
     private func handleSidebarSearchChanged(_ query: String) {
+        flushDisplayedEdits()
         sidebarSearchQuery = query
         updateSidebar()
         refreshSearchBoard()
@@ -4978,12 +5059,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         if isViewingActiveRecording {
             liveTitle = title
         }
+        persistDraftLectureIfNeeded()
         guard let lectureID = selectedLectureID else { return }
         libraryStore.updateLectureTitle(id: lectureID, title: title)
         updateSidebar()
     }
 
+    @discardableResult
+    private func persistDraftLectureIfNeeded() -> String? {
+        if let selectedLectureID {
+            return selectedLectureID
+        }
+        if recorder != nil && isViewingActiveRecording {
+            return nil
+        }
+        let title = noteTitleField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let notes = notesView.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty || !notes.isEmpty else { return nil }
+
+        let now = Date()
+        let id = libraryStore.makeUniqueLectureStampID(now: now)
+        let record = LectureRecord(
+            id: id,
+            title: title,
+            spaceID: draftSpaceID,
+            createdAt: now,
+            updatedAt: now,
+            durationSeconds: 0,
+            audioFileName: nil,
+            notesFileName: nil,
+            transcriptFileName: nil,
+            summaryFileName: nil,
+            obsidianNotePath: nil,
+            localeIdentifier: selectedLocaleIdentifier(),
+            modelID: modelPopup?.selectedItem?.representedObject as? String,
+            templateID: nil
+        )
+        libraryStore.upsertLecture(record)
+        selectedLectureID = id
+        lectureSelection.replace(primaryID: id, selectedIDs: [id], anchorID: id)
+        updateSidebar()
+        return id
+    }
+
     private func flushDisplayedEdits() {
+        if let editor = noteTitleField.currentEditor() {
+            noteTitleField.stringValue = editor.string
+        }
         saveTitleIfNeeded()
         saveScratchpadNotesIfNeeded()
         if recorder != nil {
@@ -5091,14 +5213,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         notesSaveWorkItem = nil
 
         let trimmed = notesView.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        persistDraftLectureIfNeeded()
         let targetLectureID = selectedLectureID
         guard let url = currentNotesFileURL() else {
             hasSavedScratchpadNotes = false
             updateNotesSavedLabel()
             if isViewingActiveRecording {
                 liveHasSavedNotes = false
-                floatingPill?.setNotesSaved(false)
             }
+            floatingPill?.setNotesSaved(false)
             return nil
         }
         if trimmed.isEmpty {
@@ -5115,8 +5238,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             }
             if isViewingActiveRecording {
                 liveHasSavedNotes = false
-                floatingPill?.setNotesSaved(false)
             }
+            floatingPill?.setNotesSaved(false)
             return nil
         }
         do {
@@ -5131,8 +5254,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             }
             if isViewingActiveRecording {
                 liveHasSavedNotes = true
-                floatingPill?.setNotesSaved(true)
             }
+            floatingPill?.setNotesSaved(true)
             return url
         } catch {
             return FileManager.default.fileExists(atPath: url.path) ? url : nil
