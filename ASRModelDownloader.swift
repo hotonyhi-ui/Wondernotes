@@ -786,9 +786,32 @@ final class ASRModelDownloader: NSObject, URLSessionDownloadDelegate {
         (try? FileManager.default.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType) == .typeSymbolicLink
     }
 
+    /// Resolve symlinks even when the leaf does not exist yet.
+    /// `URL.resolvingSymlinksInPath()` leaves intermediate symlinks unresolved if
+    /// the last component is missing, which falsely fails containment when the
+    /// models root itself is a symlink.
+    private static func resolvedPath(_ url: URL) -> String {
+        let fm = FileManager.default
+        var current = url.standardizedFileURL
+        var missing: [String] = []
+        while !fm.fileExists(atPath: current.path) {
+            let parent = current.deletingLastPathComponent()
+            if parent.path == current.path {
+                break
+            }
+            missing.append(current.lastPathComponent)
+            current = parent
+        }
+        var resolved = current.resolvingSymlinksInPath().standardizedFileURL
+        for component in missing.reversed() {
+            resolved.appendPathComponent(component)
+        }
+        return resolved.standardizedFileURL.path
+    }
+
     private static func isContained(_ fileURL: URL, inside directoryURL: URL) -> Bool {
-        let dirResolved = directoryURL.resolvingSymlinksInPath().standardizedFileURL.path
-        let fileResolved = fileURL.resolvingSymlinksInPath().standardizedFileURL.path
+        let dirResolved = resolvedPath(directoryURL)
+        let fileResolved = resolvedPath(fileURL)
         let prefix = dirResolved.hasSuffix("/") ? dirResolved : dirResolved + "/"
         return fileResolved.hasPrefix(prefix)
     }
