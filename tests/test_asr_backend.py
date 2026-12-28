@@ -10,6 +10,7 @@ import json
 import os
 import re
 import socket
+import ssl
 import subprocess
 import tempfile
 import time
@@ -854,6 +855,11 @@ class TestManageASRServers(unittest.TestCase):
             child = asr_mod._child_env()
             self.assertNotIn("LECTURE_NOTES_ASR_API_KEY", child)
             self.assertNotIn("LECTURE_NOTES_CUSTOM_BASE_URL", child)
+
+        tls_context = asr_mod._tls_client_context()
+        self.assertGreaterEqual(tls_context.minimum_version, ssl.TLSVersion.TLSv1_2)
+        self.assertTrue(tls_context.check_hostname)
+        self.assertEqual(tls_context.verify_mode, ssl.CERT_REQUIRED)
 
         # 7. Strict server argv matching
         self.assertFalse(mgr_mod._is_managed_server_args("/usr/bin/tail -f /tmp/llama-server.log"))

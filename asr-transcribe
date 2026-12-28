@@ -1115,13 +1115,20 @@ def _transcription_field(content: dict[str, Any], *names: str) -> dict[str, Any]
     return None
 
 
+def _tls_client_context() -> ssl.SSLContext:
+    """Return a TLS client context that refuses TLS 1.0 and TLS 1.1."""
+    context = ssl.create_default_context()
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    return context
+
+
 class _GeminiLiveWebSocket:
     """TLS WebSocket client for Gemini Live API (wss), not the localhost helper."""
 
     def __init__(self, api_key: str, timeout: float = 30.0) -> None:
         self.api_key = api_key
         raw = socket.create_connection((GEMINI_LIVE_HOST, 443), timeout=timeout)
-        context = ssl.create_default_context()
+        context = _tls_client_context()
         self.sock = context.wrap_socket(raw, server_hostname=GEMINI_LIVE_HOST)
         self.sock.settimeout(timeout)
         self.buf = bytearray()
