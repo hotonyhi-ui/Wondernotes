@@ -20,6 +20,7 @@ struct LiveStreamingTests {
         testPCMWriter()
         testLiveModelSelection()
         testNemotronLiveSelection()
+        testGeminiLiveCatalog()
         testRealtimeRepoSuggestion()
         if failed > 0 {
             fputs("FAILED: \(failed) failed, \(passed) passed\n", stderr)
@@ -210,6 +211,30 @@ struct LiveStreamingTests {
         let choices = catalog.livePreviewChoices()
         expect(choices.contains { $0.id == "nemotron-speech-streaming-en-0.6b" }, "Nemotron English is a live preview choice")
         expect(choices.contains { $0.id == "nemotron-3.5-asr-streaming-0.6b" }, "Nemotron 3.5 is a live preview choice")
+    }
+
+    private static func testGeminiLiveCatalog() {
+        let catalogURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("asr-catalog.json")
+        let catalog = ASRModelCatalog(
+            catalogURL: catalogURL,
+            modelsRootURL: FileManager.default.temporaryDirectory.appendingPathComponent("ln-gemini-live-models", isDirectory: true),
+            customModelsFileURL: FileManager.default.temporaryDirectory.appendingPathComponent("ln-gemini-live-custom.json")
+        )
+        let live = catalog.model(id: "gemini-transcribe-live-1")
+        expect(live != nil, "Gemini Live Transcribe 1 is in the catalog")
+        expect(live?.name == "Gemini Live Transcribe 1", "Gemini Live catalog name is shown")
+        expect(live?.runtime == "cloud_gemini_live", "Gemini Live uses the Live API runtime")
+        expect(live?.apiModel == "gemini-transcribe-live-1", "Gemini Live uses the confirmed Google model id")
+        expect(live?.isCloud == true, "Gemini Live is a cloud model")
+        expect(live?.isNativeStreaming == true, "Gemini Live is a native streaming model")
+        expect(live?.supports(languageID: "en_US") == true, "Gemini Live is available for English")
+        expect(catalog.model(id: "gemini-2.5-flash")?.runtime == "cloud_gemini", "Gemini 2.5 Flash stays on the batch runtime")
+        expect(catalog.model(id: "gemini-2.5-pro")?.runtime == "cloud_gemini", "Gemini 2.5 Pro stays on the batch runtime")
+        let compatible = catalog.models(compatibleWith: "en_US")
+        expect(compatible.contains { $0.id == "gemini-transcribe-live-1" }, "Gemini Live appears in the English model list")
     }
 
     private static func testRealtimeRepoSuggestion() {

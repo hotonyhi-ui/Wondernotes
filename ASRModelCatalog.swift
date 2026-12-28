@@ -62,7 +62,7 @@ struct ASRModelSpec: Codable, Equatable, Identifiable {
     }
 
     var isNativeStreaming: Bool {
-        runtime == "apple_speech" || runtime == "llama_realtime" || runtime == "nemo_speech"
+        runtime == "apple_speech" || runtime == "llama_realtime" || runtime == "nemo_speech" || runtime == "cloud_gemini_live"
     }
 
     var formattedDiskSize: String {

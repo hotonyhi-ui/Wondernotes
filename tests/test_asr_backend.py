@@ -9,8 +9,10 @@ import io
 import json
 import os
 import re
+import socket
 import subprocess
 import tempfile
+import time
 import unittest
 import urllib.error
 import wave
@@ -214,6 +216,7 @@ class TestCatalogSchema(unittest.TestCase):
             "cloud_cohere",
             "cloud_elevenlabs",
             "cloud_gemini",
+            "cloud_gemini_live",
         }
 
         for model in models:
@@ -521,6 +524,130 @@ class TestASRTranscribeCloud(unittest.TestCase):
         self.assertTrue(deleted)
         self.assertNotIn(secret, str(ctx.exception))
         self.assertIn("[REDACTED]", str(ctx.exception))
+
+    def test_gemini_live_catalog_keeps_batch_models(self) -> None:
+        live = self._model("gemini-transcribe-live-1")
+        flash = self._model("gemini-2.5-flash")
+        pro = self._model("gemini-2.5-pro")
+        self.assertEqual(live["runtime"], "cloud_gemini_live")
+        self.assertEqual(live["apiModel"], "gemini-transcribe-live-1")
+        self.assertEqual(live["provider"], "gemini")
+        self.assertEqual(flash["runtime"], "cloud_gemini")
+        self.assertEqual(pro["runtime"], "cloud_gemini")
+        self.assertEqual(asr_mod.GEMINI_LIVE_MODEL, "gemini-transcribe-live-1")
+        self.assertNotIn("key=", asr_mod.GEMINI_LIVE_PATH)
+        setup = asr_mod._gemini_live_setup_message("gemini-transcribe-live-1", self._locale("yue_HK"))
+        self.assertEqual(setup["setup"]["model"], "models/gemini-transcribe-live-1")
+        self.assertEqual(setup["setup"]["generationConfig"]["responseModalities"], ["TEXT"])
+        self.assertEqual(setup["setup"]["inputAudioTranscription"]["languageCodes"], ["yue-Hant-HK"])
+        self.assertNotIn("wordTimestamp", setup["setup"]["inputAudioTranscription"])
+
+    def test_gemini_live_streams_pcm_and_rolls_over_sessions(self) -> None:
+        secret = "AIzaSECRET-gemini-live-5555"
+        live_wav = self.tmp_path / "live.wav"
+        make_wav(live_wav, duration_s=0.4)
+        opened: list[Any] = []
+
+        class FakeLiveSocket:
+            def __init__(self, api_key: str) -> None:
+                self.api_key = api_key
+                self.sent: list[dict[str, Any]] = []
+                self.inbox: list[dict[str, Any]] = [{"setupComplete": {}}]
+                self.closed = False
+                opened.append(self)
+
+            def send_json(self, obj: dict[str, Any]) -> None:
+                self.sent.append(obj)
+                realtime = obj.get("realtimeInput") or {}
+                if realtime.get("audio") and not any(
+                    (item.get("serverContent") or {}).get("inputTranscription") for item in self.inbox
+                ):
+                    self.inbox.append({"serverContent": {"inputTranscription": {"text": "hello live"}}})
+
+            def recv_text(self) -> str | None:
+                if self.closed:
+                    return None
+                if self.inbox:
+                    return json.dumps(self.inbox.pop(0))
+                time.sleep(0.02)
+                raise socket.timeout()
+
+            def settimeout(self, _timeout: float | None) -> None:
+                return None
+
+            def close(self) -> None:
+                self.closed = True
+
+        def fake_wav(src: Path, dest: Path) -> Path:
+            dest.write_bytes(src.read_bytes())
+            return dest
+
+        with mock.patch.dict(os.environ, {"LECTURE_NOTES_ASR_API_KEY": secret}, clear=False):
+            with mock.patch.object(asr_mod, "to_wav16k_file", side_effect=fake_wav):
+                with mock.patch.object(asr_mod, "_open_gemini_live_socket", side_effect=lambda api_key: FakeLiveSocket(api_key)):
+                    with mock.patch.object(asr_mod, "GEMINI_LIVE_SESSION_SECONDS", 0.15):
+                        out = asr_mod.run_cloud_gemini_live(
+                            live_wav,
+                            self._model("gemini-transcribe-live-1"),
+                            self._locale("en_US"),
+                        )
+                        dispatched = asr_mod.dispatch(
+                            live_wav,
+                            self._model("gemini-transcribe-live-1"),
+                            self._locale("en_US"),
+                        )
+
+        self.assertIn("hello live", out)
+        self.assertIn("hello live", dispatched)
+        self.assertGreaterEqual(len(opened), 2)
+        for sock in opened:
+            self.assertEqual(sock.api_key, secret)
+            setup = sock.sent[0]["setup"]
+            self.assertEqual(setup["model"], "models/gemini-transcribe-live-1")
+            audio_msgs = [msg for msg in sock.sent if (msg.get("realtimeInput") or {}).get("audio")]
+            self.assertTrue(audio_msgs)
+            mime = audio_msgs[0]["realtimeInput"]["audio"]["mimeType"]
+            self.assertEqual(mime, "audio/pcm;rate=16000")
+            self.assertTrue(any((msg.get("realtimeInput") or {}).get("audioStreamEnd") for msg in sock.sent))
+
+    def test_gemini_batch_path_unchanged_for_flash(self) -> None:
+        secret = "AIzaSECRET-gemini-batch-1212"
+        captured: list[urllib.request.Request] = []
+
+        def fake_urlopen(req: Any, timeout: float = 0) -> FakeHTTPResponse:
+            captured.append(req)
+            return FakeHTTPResponse({"candidates": [{"content": {"parts": [{"text": "batch flash"}]}}]})
+
+        with mock.patch.dict(os.environ, {"LECTURE_NOTES_ASR_API_KEY": secret}, clear=False):
+            with mock.patch.object(asr_mod.urllib.request, "urlopen", side_effect=fake_urlopen):
+                out = asr_mod.dispatch(self.small_wav, self._model("gemini-2.5-flash"), self._locale("en_US"))
+
+        self.assertEqual(out, "batch flash")
+        self.assertEqual(len(captured), 1)
+        self.assertTrue(captured[0].full_url.endswith("/models/gemini-2.5-flash:generateContent"))
+
+    def test_gemini_live_missing_key_matches_batch_gemini(self) -> None:
+        live_wav = self.tmp_path / "live_missing_key.wav"
+        make_wav(live_wav)
+        env = {k: v for k, v in os.environ.items() if k != "LECTURE_NOTES_ASR_API_KEY"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            with self.assertRaises(asr_mod.ASRError) as live_ctx:
+                asr_mod.run_cloud_gemini_live(
+                    live_wav,
+                    self._model("gemini-transcribe-live-1"),
+                    self._locale("en_US"),
+                )
+            with self.assertRaises(asr_mod.ASRError) as batch_ctx:
+                asr_mod.run_cloud_gemini(
+                    self.small_wav,
+                    self._model("gemini-2.5-flash"),
+                    self._locale("en_US"),
+                )
+        self.assertEqual(str(live_ctx.exception), str(batch_ctx.exception))
+        self.assertEqual(
+            str(live_ctx.exception),
+            "Missing API key for Google Gemini. Set LECTURE_NOTES_ASR_API_KEY in Settings.",
+        )
 
     def test_secret_never_leaks_on_cli_error(self) -> None:
         secret = "sk-SUPER-SECRET-NEVER-LEAK-0001"

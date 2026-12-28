@@ -728,6 +728,26 @@
       "summary": "Google Gemini high-accuracy multimodal audio transcription (BYOK)."
     },
     {
+      "id": "gemini-transcribe-live-1",
+      "name": "Gemini Live Transcribe 1",
+      "shortName": "Gemini Live",
+      "kind": "cloud",
+      "runtime": "cloud_gemini_live",
+      "provider": "gemini",
+      "apiModel": "gemini-transcribe-live-1",
+      "serverKey": null,
+      "port": null,
+      "modelDir": null,
+      "promptStyle": null,
+      "chunkSeconds": null,
+      "files": [],
+      "supportedLanguages": ["*"],
+      "fastLiveEligible": false,
+      "diskSizeBytes": 0,
+      "downloadable": false,
+      "summary": "Google Gemini Live Transcribe 1 streaming speech-to-text over the Live API (BYOK). Sessions last up to 10 minutes and do not return word-level timestamps."
+    },
+    {
       "id": "cohere-api-transcribe-2.0",
       "name": "Cohere Transcribe 2.0 (API)",
       "shortName": "Cohere 2.0 API",

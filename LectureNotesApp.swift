@@ -6067,7 +6067,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                     self.handleNativeStreamEvent(event)
                 }
             }
-        case "llama_realtime", "nemo_speech":
+        case "llama_realtime", "nemo_speech", "cloud_gemini_live":
             startRealtimeStream(model: model, pcmPath: path, session: session)
         default:
             fallbackLiveStreamToChunks(reason: "runtime \(model.runtime) has no native stream")
@@ -6082,7 +6082,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let process = Process()
         process.executableURL = URL(fileURLWithPath: asrDispatcherPath)
         process.arguments = ["--stream-pcm", pcmPath, "--model", model.id, "--locale", liveStreamLocaleID]
-        process.environment = sanitizedChildEnvironment()
+        process.environment = sanitizedChildEnvironment(overrides: cloudEnvironment(for: model))
         let input = Pipe()
         let output = Pipe()
         let errors = Pipe()
@@ -6164,6 +6164,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         switch type {
         case "partial":
             liveCaption.appendPartial(obj["text"] as? String ?? "")
+            publishLiveCaption()
+        case "partial_replace":
+            liveCaption.replacePartial(obj["text"] as? String ?? "")
             publishLiveCaption()
         case "final":
             let start = (obj["start"] as? NSNumber)?.doubleValue ?? 0
