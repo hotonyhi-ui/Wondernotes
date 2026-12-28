@@ -719,6 +719,10 @@ class TestManageASRServers(unittest.TestCase):
         self.assertFalse(mgr_mod._is_managed_server_args("/usr/bin/tail -f /tmp/llama-server.log"))
         self.assertTrue(mgr_mod._is_managed_server_args("/opt/app/llama-server --host 127.0.0.1 --port 8181", expected_port=8181))
         self.assertFalse(mgr_mod._is_managed_server_args("/opt/app/llama-server --host 127.0.0.1 --port 18181", expected_port=8181))
+        spaced = "/Users/tony/Library/Application Support/Lecture Notes/tools/llama-b13418/llama-server --host 127.0.0.1 --port 8185"
+        self.assertTrue(mgr_mod._is_managed_server_args(spaced, expected_port=8185))
+        self.assertEqual(asr_mod._split_ps_command(spaced)[0].endswith("llama-server"), True)
+        self.assertTrue(asr_mod._ps_command_port_matches(spaced, 8185))
 
         # 8. save-lecture-note handles --title --vault safely
         save_script = ROOT / "save-lecture-note"

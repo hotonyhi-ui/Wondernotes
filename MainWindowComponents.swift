@@ -2762,6 +2762,7 @@ final class TranscriptDrawerView: NSView {
             L10n.tr("transcript.placeholder.recording_in_progress"),
             L10n.tr("transcript.placeholder.live_off"),
             L10n.tr("transcript.placeholder.listening"),
+            L10n.tr("transcript.placeholder.model_loading"),
             L10n.tr("transcript.placeholder.no_speech"),
         ]
         return localizedPlaceholders.contains(trimmed)

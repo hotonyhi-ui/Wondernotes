@@ -143,6 +143,7 @@ enum MainWindowLayout {
             "Live transcript is turned off in Settings.",
             "Live transcript: listening…",
             "Live transcript: (no speech recognized)",
+            "Loading speech model…",
             "Recording. Press Stop recording or Command-Shift-S when the lecture ends.",
         ]
         if placeholders.contains(trimmed) {

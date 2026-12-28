@@ -3,7 +3,6 @@ import AVFoundation
 import Foundation
 import Speech
 
-
 final class LectureApplication: NSApplication {
     var commandShiftS: (() -> Void)?
     var commandShiftP: (() -> Void)?
@@ -745,6 +744,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private var isPaused = false
     private var elapsedAccumulated: TimeInterval = 0
     private var elapsedSegmentStart: Date?
+    // Visible clock stays at 00:00 until the speech model is ready.
+    private var displayElapsedAccumulated: TimeInterval = 0
+    private var displayElapsedSegmentStart: Date?
 
     private var recorder: Process?
     private var recorderInput: Pipe?
@@ -773,6 +775,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private var liveBusy = false
     private var liveRecording = false
     private var liveShowing = false
+    private var liveAwaitingModel = false
     private var liveStartedAt: Date?
     private var liveChunkSeconds = 6.0
     private var liveLogPath: String { LectureNotesPaths.liveLogURL.path }
@@ -2243,7 +2246,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         isPaused = false
         canPauseRecording = true
         canStopRecording = true
-        setStatus("Recording Mac playback audio…")
+        setStatus(liveAwaitingModel ? L10n.tr("status.model_loading") : "Recording Mac playback audio…")
         if !liveShowing {
             setLiveTranscript("Recording. Press Stop recording or Command-Shift-S when the lecture ends.", isLive: true)
         }
@@ -2310,7 +2313,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             lastAudibleAudioAt = Date()
             if silenceWarningActive {
                 silenceWarningActive = false
-                setStatus("Recording Mac playback audio…")
+                setStatus(recordingCaptureStatus())
             }
         }
     }
@@ -2323,7 +2326,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             lastAudibleAudioAt = Date()
             silenceWarningActive = false
             resumeElapsedCounting()
-            setStatus("Recording Mac playback audio…")
+            setStatus(recordingCaptureStatus())
             appendLiveLog("resume requested, elapsed \(currentElapsedText)")
         } else {
             sendRecorderCommand("pause")
@@ -2642,9 +2645,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         presentRecordingPermissionSheet(startRecordingAfterGrant: false)
     }
 
+    private func presentSetupGuideWindow(_ controller: SetupGuideSheetController) {
+        guard let setupWindow = controller.window else { return }
+        setupGuideSheetController = controller
+        setupWindow.center()
+        setupWindow.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
     private func presentRecordingPermissionSheet(startRecordingAfterGrant: Bool) {
-        if window.attachedSheet != nil {
-            window.makeKeyAndOrderFront(nil)
+        if let existing = setupGuideSheetController?.window, existing.isVisible {
+            existing.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
             return
         }
         let controller = SetupGuideSheetController(
@@ -2658,11 +2670,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                 }
             }
         }
-        guard let sheetWindow = controller.window else { return }
-        setupGuideSheetController = controller
-        window.beginSheet(sheetWindow) { [weak self] _ in
-            self?.setupGuideSheetController = nil
-        }
+        presentSetupGuideWindow(controller)
     }
 
     private func promptForNotesFolderIfNeeded() {
@@ -2693,11 +2701,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                 break
             }
         }
-        guard let sheetWindow = controller.window else { return }
-        setupGuideSheetController = controller
-        window.beginSheet(sheetWindow) { [weak self] _ in
-            self?.setupGuideSheetController = nil
-        }
+        presentSetupGuideWindow(controller)
     }
 
     private func chooseNotesFolderFromFirstRun() {
@@ -5239,6 +5243,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         updateSettingsWindowState()
     }
 
+    private func recordingCaptureStatus() -> String {
+        liveAwaitingModel ? L10n.tr("status.model_loading") : "Recording Mac playback audio…"
+    }
+
     private func setStatus(_ text: String) {
         currentStatusText = text
         updateMenuBar()
@@ -5617,6 +5625,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         recordingStartedAt = Date()
         elapsedAccumulated = 0
         elapsedSegmentStart = Date()
+        displayElapsedAccumulated = 0
+        displayElapsedSegmentStart = liveAwaitingModel ? nil : Date()
         currentElapsedText = "00:00"
         elapsedTimer?.invalidate()
         let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
@@ -5633,6 +5643,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             elapsedAccumulated += Date().timeIntervalSince(start)
             elapsedSegmentStart = nil
         }
+        if let start = displayElapsedSegmentStart {
+            displayElapsedAccumulated += Date().timeIntervalSince(start)
+            displayElapsedSegmentStart = nil
+        }
         if recordingStartedAt != nil {
             updateElapsedLabel()
         }
@@ -5643,11 +5657,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             elapsedAccumulated += Date().timeIntervalSince(start)
             elapsedSegmentStart = nil
         }
+        if let start = displayElapsedSegmentStart {
+            displayElapsedAccumulated += Date().timeIntervalSince(start)
+            displayElapsedSegmentStart = nil
+        }
         updateElapsedLabel()
     }
 
     private func resumeElapsedCounting() {
         elapsedSegmentStart = Date()
+        if !liveAwaitingModel {
+            displayElapsedSegmentStart = Date()
+        }
+        updateElapsedLabel()
+    }
+
+    private func startDisplayElapsedClockIfNeeded() {
+        guard !liveAwaitingModel, displayElapsedSegmentStart == nil, !isPaused else { return }
+        displayElapsedSegmentStart = Date()
         updateElapsedLabel()
     }
 
@@ -5655,9 +5682,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         elapsedAccumulated + (elapsedSegmentStart.map { Date().timeIntervalSince($0) } ?? 0)
     }
 
+    private func currentDisplayElapsedSeconds() -> Double {
+        displayElapsedAccumulated + (displayElapsedSegmentStart.map { Date().timeIntervalSince($0) } ?? 0)
+    }
+
     private func updateElapsedLabel() {
         guard recordingStartedAt != nil else { return }
-        let total = currentElapsedSeconds()
+        let total = liveAwaitingModel ? 0 : currentDisplayElapsedSeconds()
         let seconds = max(0, Int(total))
         if seconds >= 3600 {
             currentElapsedText = String(format: "%d:%02d:%02d", seconds / 3600, (seconds / 60) % 60, seconds % 60)
@@ -5884,12 +5915,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         guard settings.liveTranscriptEnabled else {
             liveRecording = false
             liveShowing = false
+            liveAwaitingModel = false
             setLiveTranscript("Live transcript is turned off in Settings.", isLive: false)
             return
         }
         liveRecording = true
         liveShowing = true
-        setLiveTranscript("Live transcript (" + (languagePopup.titleOfSelectedItem ?? "") + "): listening…\n\nRecording. Press Stop recording or Command-Shift-S when the lecture ends.", isLive: true)
+        liveAwaitingModel = true
+        setLiveTranscript(L10n.tr("transcript.placeholder.model_loading"), isLive: true)
         appendLiveLog("--- live session \(liveSession) started, language \(selectedLocaleIdentifier())")
         let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
             self?.pollLiveTranscript(final: false)
@@ -5941,6 +5974,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         liveTimer?.invalidate()
         liveTimer = nil
         liveRecording = false
+        liveAwaitingModel = false
         noteLiveAudioPath(from: recorderOutput)
         let savedLine = recorderOutput
             .split(separator: "\n")
@@ -5998,6 +6032,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                         )
                         if self.isViewingJustRecordedOrActive(audioPath: path) {
                             self.transcriptDrawerView.setTimedSegments(self.liveTimedSegments)
+                        }
+                    }
+                    if self.liveAwaitingModel {
+                        self.liveAwaitingModel = false
+                        self.startDisplayElapsedClockIfNeeded()
+                        if self.recorder != nil && !self.isPaused {
+                            self.setStatus(self.recordingCaptureStatus())
                         }
                     }
                     if !outcome.pieces.isEmpty {
@@ -6132,7 +6173,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         guard liveShowing else { return }
         var text = livePieces.joined(separator: " ")
         if text.isEmpty {
-            text = liveRecording ? "Live transcript: listening…" : "Live transcript: (no speech recognized)"
+            if liveAwaitingModel {
+                text = L10n.tr("transcript.placeholder.model_loading")
+            } else {
+                text = liveRecording ? "Live transcript: listening…" : "Live transcript: (no speech recognized)"
+            }
         }
         if let footer, !footer.isEmpty {
             text += "\n\n" + footer

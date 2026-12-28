@@ -476,6 +476,7 @@
 "space.new_ellipsis" = "새 스페이스…";
 "status.copied_notes_md" = "노트 Markdown을 복사했습니다.";
 "status.note_saved" = "노트가 저장되었습니다.";
+"status.model_loading" = "음성 모델 로드 중…";
 "status.ready" = "준비됨.";
 "status.ready_short" = "준비됨";
 "status.recording_did_not_save" = "녹음이 저장되지 않았습니다.";
@@ -498,6 +499,7 @@
 "transcript.live_title" = "실시간 전사";
 "transcript.placeholder.idle" = "강의가 재생되는 동안 녹음을 시작하세요.";
 "transcript.placeholder.listening" = "실시간 전사: 듣는 중…";
+"transcript.placeholder.model_loading" = "음성 모델 로드 중…";
 "transcript.placeholder.live_off" = "설정에서 실시간 전사가 꺼져 있습니다.";
 "transcript.placeholder.no_saved" = "저장된 전사본이 아직 없습니다. ‘노트 만들기’를 클릭해 이 녹음을 전사하세요.";
 "transcript.placeholder.no_speech" = "실시간 전사: (인식된 음성 없음)";

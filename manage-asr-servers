@@ -12,7 +12,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import shlex
 import shutil
 import signal
 import subprocess
@@ -227,19 +226,30 @@ def _ps_args(pid: int) -> str | None:
     return args if args else None
 
 
+def _split_ps_command(command: str) -> tuple[str, str]:
+    """Split `ps` args into executable path and remainder.
+
+    macOS `ps -o args=` does not quote paths, so a binary under
+    `Application Support` cannot be parsed with shlex.split().
+    """
+    text = command.strip()
+    for idx, char in enumerate(text):
+        if char == " " and idx + 1 < len(text) and text[idx + 1] == "-":
+            return text[:idx], text[idx + 1 :]
+    return text, ""
+
+
 def _is_managed_server_args(args: str | None, expected_port: int | None = None) -> bool:
     if not args:
         return False
-    try:
-        argv = shlex.split(args)
-    except ValueError:
-        argv = args.split()
-    if not argv or Path(argv[0]).name not in MANAGED_BINARIES:
+    executable, rest = _split_ps_command(args)
+    if Path(executable).name not in MANAGED_BINARIES:
         return False
     if expected_port is not None:
         port_str = str(expected_port)
-        for idx, token in enumerate(argv):
-            if token == "--port" and idx + 1 < len(argv) and argv[idx + 1] == port_str:
+        tokens = rest.split()
+        for idx, token in enumerate(tokens):
+            if token == "--port" and idx + 1 < len(tokens) and tokens[idx + 1] == port_str:
                 return True
             if token == f"--port={port_str}":
                 return True
