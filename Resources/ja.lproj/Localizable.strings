@@ -476,6 +476,7 @@
 "space.new_ellipsis" = "新規スペース…";
 "status.copied_notes_md" = "ノートの Markdown をコピーしました。";
 "status.note_saved" = "ノートを保存しました。";
+"status.model_loading" = "音声モデルを読み込み中…";
 "status.ready" = "準備完了。";
 "status.ready_short" = "準備完了";
 "status.recording_did_not_save" = "録音を保存できませんでした。";
@@ -498,6 +499,7 @@
 "transcript.live_title" = "ライブ文字起こし";
 "transcript.placeholder.idle" = "講義の再生中に録音を開始してください。";
 "transcript.placeholder.listening" = "ライブ文字起こし：聞き取り中…";
+"transcript.placeholder.model_loading" = "音声モデルを読み込み中…";
 "transcript.placeholder.live_off" = "設定でライブ文字起こしがオフになっています。";
 "transcript.placeholder.no_saved" = "文字起こしはまだ保存されていません。「ノートを作成」をクリックしてこの録音を文字起こしします。";
 "transcript.placeholder.no_speech" = "ライブ文字起こし：（音声が認識されませんでした）";

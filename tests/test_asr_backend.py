@@ -875,6 +875,11 @@ class TestManageASRServers(unittest.TestCase):
         )
         self.assertTrue(mgr_mod._is_managed_server_args(llama_spaced, expected_port=8181))
         self.assertEqual(asr_mod._executable_name_from_ps_args(llama_spaced), "llama-server")
+        self.assertTrue(asr_mod._ps_args_have_port(llama_spaced, 8181))
+        llama_spaced_main = "/Users/tony/Library/Application Support/Lecture Notes/tools/llama-b13418/llama-server --host 127.0.0.1 --port 8185"
+        self.assertTrue(mgr_mod._is_managed_server_args(llama_spaced_main, expected_port=8185))
+        self.assertEqual(asr_mod._executable_name_from_ps_args(llama_spaced_main), "llama-server")
+        self.assertTrue(asr_mod._ps_args_have_port(llama_spaced_main, 8185))
         self.assertTrue(asr_mod._is_temporary_socket_error(socket.timeout()))
         self.assertTrue(asr_mod._is_temporary_socket_error(BlockingIOError(35, "Resource temporarily unavailable")))
         self.assertTrue(asr_mod._is_temporary_socket_error(OSError(35, "Resource temporarily unavailable")))

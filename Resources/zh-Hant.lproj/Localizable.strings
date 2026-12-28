@@ -476,6 +476,7 @@
 "space.new_ellipsis" = "新增空間…";
 "status.copied_notes_md" = "已複製筆記 Markdown。";
 "status.note_saved" = "筆記已儲存。";
+"status.model_loading" = "正在載入語音模型…";
 "status.ready" = "準備就緒。";
 "status.ready_short" = "就緒";
 "status.recording_did_not_save" = "錄音未能儲存。";
@@ -498,6 +499,7 @@
 "transcript.live_title" = "即時逐字稿";
 "transcript.placeholder.idle" = "播放課程時開始錄音。";
 "transcript.placeholder.listening" = "即時逐字稿：聆聽中…";
+"transcript.placeholder.model_loading" = "正在載入語音模型…";
 "transcript.placeholder.live_off" = "已在設定中關閉即時逐字稿。";
 "transcript.placeholder.no_saved" = "尚未儲存逐字稿。按一下「產生筆記」即可轉錄此錄音。";
 "transcript.placeholder.no_speech" = "即時逐字稿：（未辨識到語音）";

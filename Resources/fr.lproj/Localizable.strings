@@ -476,6 +476,7 @@
 "space.new_ellipsis" = "Nouvel espace…";
 "status.copied_notes_md" = "Markdown des notes copié.";
 "status.note_saved" = "Note enregistrée.";
+"status.model_loading" = "Chargement du modèle vocal…";
 "status.ready" = "Prêt.";
 "status.ready_short" = "Prêt";
 "status.recording_did_not_save" = "L’enregistrement n’a pas été sauvegardé.";
@@ -498,6 +499,7 @@
 "transcript.live_title" = "Transcription en direct";
 "transcript.placeholder.idle" = "Démarrez un enregistrement pendant la lecture du cours.";
 "transcript.placeholder.listening" = "Transcription en direct : écoute…";
+"transcript.placeholder.model_loading" = "Chargement du modèle vocal…";
 "transcript.placeholder.live_off" = "La transcription en direct est désactivée dans Réglages.";
 "transcript.placeholder.no_saved" = "Aucune transcription enregistrée. Cliquez sur « Créer la note » pour transcrire cet enregistrement.";
 "transcript.placeholder.no_speech" = "Transcription en direct : (aucune parole reconnue)";

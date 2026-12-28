@@ -476,6 +476,7 @@
 "space.new_ellipsis" = "新建空间…";
 "status.copied_notes_md" = "已复制笔记 Markdown。";
 "status.note_saved" = "笔记已保存。";
+"status.model_loading" = "正在加载语音模型…";
 "status.ready" = "就绪。";
 "status.ready_short" = "就绪";
 "status.recording_did_not_save" = "录音未能保存。";
@@ -498,6 +499,7 @@
 "transcript.live_title" = "实时转录";
 "transcript.placeholder.idle" = "播放课程时开始录音。";
 "transcript.placeholder.listening" = "实时转录：正在聆听…";
+"transcript.placeholder.model_loading" = "正在加载语音模型…";
 "transcript.placeholder.live_off" = "已在设置中关闭实时转录。";
 "transcript.placeholder.no_saved" = "尚未保存转录。点击“生成笔记”以转录此录音。";
 "transcript.placeholder.no_speech" = "实时转录：（未识别到语音）";

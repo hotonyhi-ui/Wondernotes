@@ -476,6 +476,7 @@
 "space.new_ellipsis" = "New Space…";
 "status.copied_notes_md" = "Copied notes Markdown.";
 "status.note_saved" = "Note saved.";
+"status.model_loading" = "Loading speech model…";
 "status.ready" = "Ready.";
 "status.ready_short" = "Ready";
 "status.recording_did_not_save" = "Recording did not save.";
@@ -498,6 +499,7 @@
 "transcript.live_title" = "Live Transcript";
 "transcript.placeholder.idle" = "Start a recording while the lecture plays.";
 "transcript.placeholder.listening" = "Live transcript: listening…";
+"transcript.placeholder.model_loading" = "Loading speech model…";
 "transcript.placeholder.live_off" = "Live transcript is turned off in Settings.";
 "transcript.placeholder.no_saved" = "No transcript saved yet. Click Make note to transcribe this recording.";
 "transcript.placeholder.no_speech" = "Live transcript: (no speech recognized)";
