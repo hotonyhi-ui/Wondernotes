@@ -476,6 +476,7 @@
 "space.new_ellipsis" = "Nuevo espacio…";
 "status.copied_notes_md" = "Markdown de las notas copiado.";
 "status.note_saved" = "Nota guardada.";
+"status.model_loading" = "Cargando el modelo de voz…";
 "status.ready" = "Listo.";
 "status.ready_short" = "Listo";
 "status.recording_did_not_save" = "No se guardó la grabación.";
@@ -498,6 +499,7 @@
 "transcript.live_title" = "Transcripción en vivo";
 "transcript.placeholder.idle" = "Inicia una grabación mientras se reproduce la clase.";
 "transcript.placeholder.listening" = "Transcripción en vivo: escuchando…";
+"transcript.placeholder.model_loading" = "Cargando el modelo de voz…";
 "transcript.placeholder.live_off" = "La transcripción en vivo está desactivada en Ajustes.";
 "transcript.placeholder.no_saved" = "Aún no hay transcripción guardada. Haz clic en «Crear nota» para transcribir esta grabación.";
 "transcript.placeholder.no_speech" = "Transcripción en vivo: (no se reconoció voz)";

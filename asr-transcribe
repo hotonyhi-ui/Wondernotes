@@ -17,7 +17,6 @@ import mimetypes
 import os
 import re
 import secrets
-import shlex
 import shutil
 import socket
 import struct
@@ -373,6 +372,31 @@ def _read_server_api_key(model_dir: Path) -> str | None:
         return None
 
 
+def _split_ps_command(command: str) -> tuple[str, str]:
+    """Split `ps` args into executable path and remainder.
+
+    macOS `ps -o args=` does not quote paths, so a binary under
+    `Application Support` cannot be parsed with shlex.split().
+    """
+    text = command.strip()
+    for idx, char in enumerate(text):
+        if char == " " and idx + 1 < len(text) and text[idx + 1] == "-":
+            return text[:idx], text[idx + 1 :]
+    return text, ""
+
+
+def _ps_command_port_matches(command: str, port: int) -> bool:
+    port_str = str(port)
+    _, rest = _split_ps_command(command)
+    tokens = rest.split()
+    for idx, token in enumerate(tokens):
+        if token == "--port" and idx + 1 < len(tokens) and tokens[idx + 1] == port_str:
+            return True
+        if token == f"--port={port_str}":
+            return True
+    return False
+
+
 def _managed_pid_matches(model_dir: Path, port: int) -> bool:
     pid_path = model_dir / "llama-server.pid"
     if not pid_path.is_file() or pid_path.is_symlink():
@@ -389,17 +413,13 @@ def _managed_pid_matches(model_dir: Path, port: int) -> bool:
         proc = subprocess.run([ps_bin, "-p", str(pid), "-o", "args="], capture_output=True, text=True, timeout=2.0, env=_child_env())
         if proc.returncode != 0:
             return False
-        argv = shlex.split(proc.stdout.strip())
+        command = proc.stdout.strip()
+        executable, _ = _split_ps_command(command)
     except Exception:
         return False
-    if not argv or Path(argv[0]).name != "llama-server":
+    if Path(executable).name != "llama-server":
         return False
-    for idx, token in enumerate(argv):
-        if token == "--port" and idx + 1 < len(argv) and argv[idx + 1] == str(port):
-            return True
-        if token == f"--port={port}":
-            return True
-    return False
+    return _ps_command_port_matches(command, port)
 
 
 def _server_ready(port: int, timeout: float = 1.5) -> bool:
