@@ -34,6 +34,8 @@ swiftc -O -DWONDERNOTES_RELEASE -parse-as-library -target arm64-apple-macos26.0 
   "$ROOT/MarkdownNotesEditor.swift" \
   "$ROOT/TranscriptPlaybackSync.swift" \
   "$ROOT/TranscriptWordAligner.swift" \
+  "$ROOT/LiveCaptionAssembler.swift" \
+  "$ROOT/LiveSpeechStreamer.swift" \
   "$ROOT/MainWindowLayout.swift" \
   "$ROOT/MainWindowComponents.swift" \
   "$ROOT/SummaryInspectorView.swift" \
@@ -47,7 +49,7 @@ swiftc -O -DWONDERNOTES_RELEASE -parse-as-library -target arm64-apple-macos26.0 
   -o "$ROOT/lecture-notes-app"
 
 echo "Compiling LectureRecorder.swift -> lecture-recorder..."
-swiftc -O -DWONDERNOTES_RELEASE -parse-as-library -target arm64-apple-macos13.0 "$ROOT/LectureRecorder.swift" "$ROOT/LectureNotesPaths.swift" -o "$ROOT/lecture-recorder"
+swiftc -O -DWONDERNOTES_RELEASE -parse-as-library -target arm64-apple-macos13.0 "$ROOT/LectureRecorder.swift" "$ROOT/LivePCMWriter.swift" "$ROOT/LectureNotesPaths.swift" -o "$ROOT/lecture-recorder"
 
 echo "Compiling TranscribeRecording.swift -> transcribe-recording..."
 swiftc -O -DWONDERNOTES_RELEASE -parse-as-library -target arm64-apple-macos26.0 "$ROOT/TranscribeRecording.swift" "$ROOT/LectureNotesPaths.swift" -o "$ROOT/transcribe-recording"

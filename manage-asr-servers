@@ -81,7 +81,7 @@ LEGACY_ALIASES: dict[str, str] = {
     "qwen": "qwen-yue-hk",
 }
 
-MANAGED_BINARIES = ("llama-server", "whisper-server")
+MANAGED_BINARIES = ("llama-server", "whisper-server", "nemo-speech")
 
 
 def _ps_bin() -> str:
@@ -159,7 +159,12 @@ def build_servers(
         if model_dir == models_root or not model_dir.is_relative_to(models_root):
             continue
         runtime = model.get("runtime") or ""
-        pidfile = "whisper-server.pid" if runtime == "whisper_server" else "llama-server.pid"
+        if runtime == "whisper_server":
+            pidfile = "whisper-server.pid"
+        elif runtime == "nemo_speech":
+            pidfile = "nemo-speech.pid"
+        else:
+            pidfile = "llama-server.pid"
         files = model.get("files") or []
         servers[server_key] = {
             "server_key": server_key,

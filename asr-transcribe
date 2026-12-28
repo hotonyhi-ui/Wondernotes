@@ -24,6 +24,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -151,6 +152,7 @@ if not CATALOG_PATH.is_file():
 MODELS_DIR = ROOT / "models"
 LOCK_PATH = MODELS_DIR / ".asr-server.lock"
 LLAMA_BIN = ROOT / "tools" / "llama-b13418" / "llama-server"
+NEMO_BIN = ROOT / "tools" / "nemo-speech" / "nemo-speech"
 WHISPER_BIN = ROOT / "tools" / "whisper" / "whisper-transcribe"
 MANAGE_SERVERS_BIN = SCRIPT_DIR / "manage-asr-servers"
 if not MANAGE_SERVERS_BIN.is_file():
@@ -175,7 +177,31 @@ SERVER_READY_TIMEOUT = 180.0
 HTTP_TIMEOUT = 600.0
 WS_IDLE_TIMEOUT = 60.0
 WS_FRAME_SAMPLES = 8000  # 0.5s at 16 kHz (16000 bytes PCM16)
+LIVE_PCM_FRAME_SAMPLES = 1600  # 100ms at 16 kHz
+REALTIME_CONTEXT_TOKENS = 4096
+REALTIME_SECONDS_PER_TOKEN = 0.08
+REALTIME_ROLLOVER_FRACTION = 0.75
+NEMO_AUDIO_CAP_BYTES = 512 * 1024 * 1024
+NEMO_SOCKET_TIMEOUT_SECONDS = 3600
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+NEMO_LANGUAGE_CODES = {
+    "en_US": "en-US",
+    "zh_TW": "zh-CN",
+    "zh_CN": "zh-CN",
+    "ja_JP": "ja-JP",
+    "ko_KR": "ko-KR",
+    "fr_FR": "fr-FR",
+    "de_DE": "de-DE",
+    "es_ES": "es-ES",
+    "it_IT": "it-IT",
+    "pt_PT": "pt-PT",
+    "nl_NL": "nl-NL",
+    "ru_RU": "ru-RU",
+    "ar_SA": "ar-AR",
+    "hi_IN": "hi-IN",
+    "auto": "auto",
+}
 
 CJK_LOCALES = {"yue_HK", "zh_TW", "zh_CN", "ja_JP"}
 
@@ -373,8 +399,13 @@ def _read_server_api_key(model_dir: Path) -> str | None:
         return None
 
 
-def _managed_pid_matches(model_dir: Path, port: int) -> bool:
-    pid_path = model_dir / "llama-server.pid"
+def _managed_pid_matches(
+    model_dir: Path,
+    port: int,
+    pid_name: str = "llama-server.pid",
+    binary_name: str = "llama-server",
+) -> bool:
+    pid_path = model_dir / pid_name
     if not pid_path.is_file() or pid_path.is_symlink():
         return False
     try:
@@ -392,7 +423,7 @@ def _managed_pid_matches(model_dir: Path, port: int) -> bool:
         argv = shlex.split(proc.stdout.strip())
     except Exception:
         return False
-    if not argv or Path(argv[0]).name != "llama-server":
+    if not argv or Path(argv[0]).name != binary_name:
         return False
     for idx, token in enumerate(argv):
         if token == "--port" and idx + 1 < len(argv) and argv[idx + 1] == str(port):
@@ -529,10 +560,11 @@ def ensure_llama_server(model: dict[str, Any]) -> tuple[Path, int]:
             "--api-key-file", str(key_path),
             "--cors-origins", "localhost",
             "--no-cors-credentials",
-            "-c", "4096",
+            "-c", str(REALTIME_CONTEXT_TOKENS),
             "-np", "1",
             "--jinja",
         ])
+        cmd.extend(llama_server_extra_args(model))
 
         print(f"Starting {model.get('name', model_id)} llama-server on port {port}…", file=sys.stderr)
         try:
@@ -563,6 +595,87 @@ def ensure_llama_server(model: dict[str, Any]) -> tuple[Path, int]:
 
         raise ASRError(
             f"{model.get('name', model_id)} llama-server did not become ready within {int(SERVER_READY_TIMEOUT)}s; see {log_path}"
+        )
+    finally:
+        _release_server_lock(lock_f)
+
+
+def nemo_language_code(locale: dict[str, Any]) -> str | None:
+    locale_id = str(locale.get("id") or "")
+    return NEMO_LANGUAGE_CODES.get(locale_id)
+
+
+def ensure_nemo_server(model: dict[str, Any]) -> tuple[Path, int]:
+    """Ensure only this model's nemo-speech server is running under flock."""
+    model_id = model["id"]
+    port = int(model["port"])
+    if not (1024 <= port <= 65535):
+        raise ASRError(f"Invalid local server port for {model_id}: {port}")
+    model_dir, model_path, _mmproj_path = _resolve_model_files(model)
+
+    lock_f = _acquire_server_lock()
+    try:
+        _stop_other_servers(model_id)
+
+        if _server_ready(port):
+            if _managed_pid_matches(model_dir, port, pid_name="nemo-speech.pid", binary_name="nemo-speech"):
+                _touch_last_used(model_dir)
+                print(f"{model.get('name', model_id)} nemo-speech already running on port {port}", file=sys.stderr)
+                return model_dir, port
+            raise ASRError(f"Port {port} is already occupied by an unmanaged process; refusing to send audio to it.")
+
+        if not NEMO_BIN.exists():
+            raise ASRError(f"Missing nemo-speech binary: {NEMO_BIN}")
+        if not model_path.is_file():
+            raise ASRError(f"Missing model file: {model_path}. Download it from Settings first.")
+
+        model_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        log_path = model_dir / "nemo-speech.log"
+        log_flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+        if hasattr(os, "O_NOFOLLOW"):
+            log_flags |= os.O_NOFOLLOW
+        log_fd = os.open(str(log_path), log_flags, 0o600)
+        log_f = os.fdopen(log_fd, "ab", buffering=0)
+        cmd = [
+            str(NEMO_BIN),
+            "serve",
+            "--asr-model", str(model_path),
+            "--host", "127.0.0.1",
+            "--port", str(port),
+            "--no-ui",
+            "--read-timeout", str(NEMO_SOCKET_TIMEOUT_SECONDS),
+            "--write-timeout", str(NEMO_SOCKET_TIMEOUT_SECONDS),
+        ]
+
+        print(f"Starting {model.get('name', model_id)} nemo-speech on port {port}…", file=sys.stderr)
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdout=log_f,
+                stderr=subprocess.STDOUT,
+                cwd=str(ROOT),
+                env=_child_env(),
+                start_new_session=True,
+            )
+        finally:
+            log_f.close()
+
+        _write_private_text(model_dir / "nemo-speech.pid", f"{proc.pid}\n")
+
+        deadline = time.monotonic() + SERVER_READY_TIMEOUT
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                raise ASRError(
+                    f"{model.get('name', model_id)} nemo-speech exited early (code {proc.returncode}); see {log_path}"
+                )
+            if _server_ready(port, timeout=1.5):
+                _touch_last_used(model_dir)
+                print(f"{model.get('name', model_id)} nemo-speech ready on port {port}", file=sys.stderr)
+                return model_dir, port
+            time.sleep(0.5)
+
+        raise ASRError(
+            f"{model.get('name', model_id)} nemo-speech did not become ready within {int(SERVER_READY_TIMEOUT)}s; see {log_path}"
         )
     finally:
         _release_server_lock(lock_f)
@@ -784,6 +897,9 @@ class _LocalWebSocket:
     def send_json(self, obj: dict[str, Any]) -> None:
         self._send_frame(0x1, json.dumps(obj).encode("utf-8"))
 
+    def send_binary(self, payload: bytes) -> None:
+        self._send_frame(0x2, payload)
+
     def recv_text(self) -> str | None:
         fragments: list[bytes] = []
         total_bytes = 0
@@ -838,8 +954,293 @@ class _LocalWebSocket:
             pass
 
 
+def llama_server_extra_args(model: dict[str, Any]) -> list[str]:
+    """Realtime decoding at the server default temperature rewrites the same audio."""
+    if str(model.get("runtime") or "") == "llama_realtime":
+        return ["--temp", "0"]
+    return []
+
+
+def realtime_session_budget_seconds(
+    context_tokens: int = REALTIME_CONTEXT_TOKENS,
+    seconds_per_token: float = REALTIME_SECONDS_PER_TOKEN,
+    fraction: float = REALTIME_ROLLOVER_FRACTION,
+) -> float:
+    return max(1.0, float(context_tokens) * float(seconds_per_token) * float(fraction))
+
+
+def should_rollover_realtime_session(
+    samples_sent: int,
+    sample_rate: int = 16000,
+    budget_seconds: float | None = None,
+) -> bool:
+    if samples_sent <= 0 or sample_rate <= 0:
+        return False
+    budget = realtime_session_budget_seconds() if budget_seconds is None else float(budget_seconds)
+    return (samples_sent / float(sample_rate)) >= budget
+
+
+def pop_even_pcm_frame(pending: bytearray, frame_bytes: int, allow_short: bool = False) -> bytes | None:
+    """Take one even-length PCM16 frame. Odd trailing bytes stay buffered."""
+    if frame_bytes <= 0 or frame_bytes % 2 != 0:
+        raise ValueError("PCM frame size must be a positive even number of bytes.")
+    even_len = len(pending) - (len(pending) % 2)
+    if even_len <= 0:
+        return None
+    if even_len < frame_bytes and not allow_short:
+        return None
+    take = frame_bytes if even_len >= frame_bytes else even_len
+    frame = bytes(pending[:take])
+    del pending[:take]
+    return frame
+
+
+def realtime_commit_payload() -> dict[str, Any]:
+    # Final commits only. A non-final commit pads the stream with silence.
+    return {"type": "input_audio_buffer.commit", "final": True}
+
+
+def realtime_stream_line(event: dict[str, Any]) -> str:
+    return json.dumps(event, ensure_ascii=False, separators=(",", ":"))
+
+
+def interpret_nemo_server_event(ev: dict[str, Any]) -> dict[str, Any] | None:
+    ev_type = ev.get("type")
+    if ev_type == "error":
+        err_obj = ev.get("error")
+        if isinstance(err_obj, dict):
+            msg = err_obj.get("message") or ev.get("message")
+        else:
+            msg = ev.get("message") or err_obj
+        return {"type": "error", "message": str(msg or "nemo realtime error")}
+    if ev_type == "conversation.item.input_audio_transcription.delta":
+        delta = ev.get("delta") or ""
+        if not delta:
+            return None
+        return {"type": "partial", "text": str(delta)}
+    if ev_type == "conversation.item.input_audio_transcription.completed":
+        tx = (ev.get("transcript") or ev.get("text") or "").strip()
+        return {"type": "final", "text": tx}
+    if ev_type == "input_audio_buffer.committed":
+        return {"type": "committed"}
+    return None
+
+
+def nemo_session_update(language: str | None) -> dict[str, Any]:
+    session: dict[str, Any] = {"sample_rate": 16000}
+    if language:
+        session["language"] = language
+    return {"type": "session.update", "session": session}
+
+
+def nemo_commit_payload() -> dict[str, Any]:
+    return {"type": "input_audio_buffer.commit"}
+
+
+def nemo_session_budget_bytes(
+    cap_bytes: int = NEMO_AUDIO_CAP_BYTES,
+    fraction: float = REALTIME_ROLLOVER_FRACTION,
+) -> int:
+    return max(2, int(float(cap_bytes) * float(fraction)))
+
+
+def should_rollover_nemo_session(bytes_sent: int, budget_bytes: int | None = None) -> bool:
+    if bytes_sent <= 0:
+        return False
+    budget = nemo_session_budget_bytes() if budget_bytes is None else int(budget_bytes)
+    return bytes_sent >= budget
+
+
+def interpret_realtime_server_event(ev: dict[str, Any]) -> dict[str, Any] | None:
+    ev_type = ev.get("type")
+    if ev_type == "error":
+        err_obj = ev.get("error") or {}
+        msg = err_obj.get("message") if isinstance(err_obj, dict) else str(err_obj)
+        return {"type": "error", "message": str(msg or "realtime error")}
+    if ev_type in ("conversation.item.input_audio_transcription.delta", "transcript.text.delta"):
+        delta = ev.get("delta") or ""
+        if not delta:
+            return None
+        return {"type": "partial", "text": str(delta)}
+    if ev_type in (
+        "conversation.item.input_audio_transcription.completed",
+        "transcript.text.done",
+    ):
+        tx = (ev.get("transcript") or ev.get("text") or "").strip()
+        return {"type": "final", "text": tx}
+    return None
+
+
+def _transcription_session_update() -> dict[str, Any]:
+    return {
+        "type": "transcription_session.update",
+        "session": {
+            "type": "transcription",
+            "audio": {
+                "input": {
+                    "format": {"type": "audio/pcm", "rate": 16000},
+                    "turn_detection": None,
+                }
+            },
+        },
+    }
+
+
+class RealtimePCMSession:
+    """One /v1/realtime transcription socket, rolled over before the context fills."""
+
+    def __init__(self, model: dict[str, Any]) -> None:
+        self.model = model
+        self.model_dir, self.port = ensure_llama_server(model)
+        self.token = _read_server_api_key(self.model_dir)
+        self.ws: _LocalWebSocket | None = None
+        self.samples_in_session = 0
+        self.origin_seconds = 0.0
+        self.deltas: list[str] = []
+
+    def open_session(self) -> None:
+        self.close_socket()
+        self.ws = _LocalWebSocket(
+            "127.0.0.1",
+            self.port,
+            "/v1/realtime",
+            timeout=WS_IDLE_TIMEOUT,
+            auth_token=self.token,
+        )
+        self.ws.send_json(_transcription_session_update())
+        self.samples_in_session = 0
+        self.deltas = []
+
+    def close_socket(self) -> None:
+        if self.ws is not None:
+            self.ws.close()
+            self.ws = None
+
+    def close(self) -> None:
+        self.close_socket()
+        _touch_last_used(self.model_dir)
+
+    def append_frame(self, frame: bytes, emit) -> None:
+        if len(frame) == 0 or len(frame) % 2 != 0:
+            raise ASRError("Refusing to append an odd-length PCM frame.")
+        if should_rollover_realtime_session(self.samples_in_session):
+            self.rollover(emit)
+        if self.ws is None:
+            self.open_session()
+        assert self.ws is not None
+        self.ws.send_json({
+            "type": "input_audio_buffer.append",
+            "audio": base64.b64encode(frame).decode("ascii"),
+        })
+        self.samples_in_session += len(frame) // 2
+        self._drain(emit, until_done=False, timeout=0.01)
+
+    def rollover(self, emit) -> None:
+        if self.samples_in_session <= 0 or self.ws is None:
+            self.open_session()
+            return
+        self._commit(emit)
+        self.origin_seconds += self.samples_in_session / 16000.0
+        self.open_session()
+
+    def finish(self, emit) -> None:
+        try:
+            if self.ws is not None and self.samples_in_session > 0:
+                self._commit(emit)
+        finally:
+            self.close()
+
+    def drain_idle(self, emit) -> None:
+        if self.ws is None:
+            return
+        self._drain(emit, until_done=False, timeout=0.01)
+
+    def _commit(self, emit) -> None:
+        if self.ws is None:
+            return
+        start = self.origin_seconds
+        end = self.origin_seconds + (self.samples_in_session / 16000.0)
+        self.ws.send_json(realtime_commit_payload())
+        finals: list[str] = []
+
+        def capture(event: dict[str, Any]) -> None:
+            if event.get("type") == "partial":
+                emit(event)
+            elif event.get("type") == "final":
+                text = str(event.get("text") or "").strip()
+                if text:
+                    finals.append(text)
+            else:
+                emit(event)
+
+        self._drain(capture, until_done=True, timeout=WS_IDLE_TIMEOUT)
+        text = " ".join(finals).strip()
+        if not text:
+            text = "".join(self.deltas).strip()
+        self.deltas = []
+        if text:
+            emit({
+                "type": "final",
+                "start": start,
+                "end": end if end > start else start + 0.01,
+                "text": text,
+            })
+
+    def _drain(self, emit, until_done: bool, timeout: float) -> None:
+        if self.ws is None:
+            return
+        deadline = time.monotonic() + max(0.0, timeout)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            self.ws.sock.settimeout(remaining if until_done else min(0.05, remaining))
+            try:
+                raw = self.ws.recv_text()
+            except socket.timeout:
+                if until_done:
+                    continue
+                return
+            except EOFError:
+                return
+            if raw is None:
+                return
+            try:
+                ev = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(ev, dict):
+                continue
+            interpreted = interpret_realtime_server_event(ev)
+            if interpreted is None:
+                continue
+            if interpreted.get("type") == "error":
+                raise ASRError(f"Realtime ASR error: {interpreted.get('message')}")
+            if interpreted.get("type") == "partial":
+                self.deltas.append(str(interpreted.get("text") or ""))
+                emit(interpreted)
+                continue
+            if interpreted.get("type") == "final":
+                emit(interpreted)
+                if until_done:
+                    return
+
+
+def _feed_pcm_bytes(session: RealtimePCMSession, pcm: bytes, emit, frame_samples: int) -> None:
+    pending = bytearray(pcm)
+    frame_bytes = frame_samples * 2
+    while True:
+        frame = pop_even_pcm_frame(pending, frame_bytes)
+        if frame is None:
+            break
+        session.append_frame(frame, emit)
+    tail = pop_even_pcm_frame(pending, frame_bytes, allow_short=True)
+    if tail:
+        session.append_frame(tail, emit)
+
+
 def run_llama_realtime(audio_path: Path, model: dict[str, Any], locale: dict[str, Any]) -> str:
-    model_dir, port = ensure_llama_server(model)
+    del locale  # The realtime session detects language from the audio.
     with tempfile.TemporaryDirectory(prefix="asr-rt-") as tmp:
         wav_path = Path(tmp) / "full.wav"
         to_wav16k_file(audio_path, wav_path)
@@ -848,77 +1249,370 @@ def run_llama_realtime(audio_path: Path, model: dict[str, Any], locale: dict[str
                 raise ASRError("Internal error: decoded realtime WAV is not 16 kHz mono PCM16.")
             pcm_bytes = w.readframes(w.getnframes())
 
-    frame_bytes = WS_FRAME_SAMPLES * 2
-    ws = _LocalWebSocket(
-        "127.0.0.1",
-        port,
-        "/v1/realtime",
-        timeout=WS_IDLE_TIMEOUT,
-        auth_token=_read_server_api_key(model_dir),
-    )
-    deltas: list[str] = []
-    completed_parts: list[str] = []
+    parts: list[str] = []
+
+    def emit(event: dict[str, Any]) -> None:
+        if event.get("type") == "final":
+            text = str(event.get("text") or "").strip()
+            if text:
+                parts.append(text)
+        elif event.get("type") == "error":
+            raise ASRError(str(event.get("message") or "realtime error"))
+
+    session = RealtimePCMSession(model)
     try:
-        session_cfg: dict[str, Any] = {
-            "type": "transcription",
-            "audio": {
-                "input": {
-                    "format": {"type": "audio/pcm", "rate": 16000},
-                    "turn_detection": None,
-                }
-            },
-        }
-        ws.send_json({"type": "transcription_session.update", "session": session_cfg})
+        session.open_session()
+        _feed_pcm_bytes(session, pcm_bytes, emit, LIVE_PCM_FRAME_SAMPLES)
+        session.finish(emit)
+    except Exception:
+        session.close()
+        raise
+    return " ".join(parts).strip()
 
-        for offset in range(0, len(pcm_bytes), frame_bytes):
-            chunk = pcm_bytes[offset : offset + frame_bytes]
-            if not chunk:
-                continue
-            ws.send_json({
-                "type": "input_audio_buffer.append",
-                "audio": base64.b64encode(chunk).decode("ascii"),
-            })
 
-        ws.send_json({"type": "input_audio_buffer.commit"})
+def run_llama_realtime_stream(pcm_path: Path, model: dict[str, Any], locale: dict[str, Any]) -> None:
+    del locale
+    if pcm_path.is_symlink():
+        raise ASRError(f"Refusing to stream a symlink: {pcm_path}")
+    deadline = time.monotonic() + 5.0
+    while not pcm_path.is_file():
+        if time.monotonic() >= deadline:
+            raise ASRError(f"Live PCM file not found: {pcm_path}")
+        time.sleep(0.05)
 
-        saw_done = False
-        while not saw_done:
+    stop = threading.Event()
+
+    def watch_stdin() -> None:
+        try:
+            for line in sys.stdin:
+                if line.strip() == "stop":
+                    stop.set()
+                    return
+        except Exception:
+            pass
+        stop.set()
+
+    threading.Thread(target=watch_stdin, daemon=True).start()
+
+    def emit(event: dict[str, Any]) -> None:
+        sys.stdout.write(realtime_stream_line(event) + "\n")
+        sys.stdout.flush()
+
+    session = RealtimePCMSession(model)
+    frame_bytes = LIVE_PCM_FRAME_SAMPLES * 2
+    pending = bytearray()
+    try:
+        session.open_session()
+        with open(pcm_path, "rb", buffering=0) as handle:
+            while True:
+                chunk = handle.read(frame_bytes)
+                if chunk:
+                    pending.extend(chunk)
+                else:
+                    session.drain_idle(emit)
+                    if stop.is_set():
+                        break
+                    time.sleep(0.04)
+                    continue
+                while True:
+                    frame = pop_even_pcm_frame(pending, frame_bytes)
+                    if frame is None:
+                        break
+                    session.append_frame(frame, emit)
+        tail = pop_even_pcm_frame(pending, frame_bytes, allow_short=True)
+        if tail:
+            session.append_frame(tail, emit)
+        session.finish(emit)
+    except Exception as exc:
+        try:
+            emit({"type": "error", "message": str(exc)})
+        except Exception:
+            pass
+        session.close()
+        raise
+
+
+class NemoRealtimePCMSession:
+    """One NeMo /v1/audio/transcriptions/realtime socket, rolled over before the 512 MiB cap."""
+
+    def __init__(self, model: dict[str, Any], locale: dict[str, Any]) -> None:
+        self.model = model
+        self.language = nemo_language_code(locale)
+        if str(model.get("id") or "") == "nemotron-speech-streaming-en-0.6b":
+            self.language = "en-US"
+        self.model_dir, self.port = ensure_nemo_server(model)
+        self.ws: _LocalWebSocket | None = None
+        self.bytes_in_session = 0
+        self.origin_seconds = 0.0
+        self.segment_start = 0.0
+        self.deltas: list[str] = []
+
+    def open_session(self) -> None:
+        self.close_socket()
+        self.ws = _LocalWebSocket(
+            "127.0.0.1",
+            self.port,
+            "/v1/audio/transcriptions/realtime",
+            timeout=WS_IDLE_TIMEOUT,
+        )
+        self._await_session_created()
+        self.ws.send_json(nemo_session_update(self.language))
+        self._await_session_updated()
+        self.bytes_in_session = 0
+        self.deltas = []
+        self.segment_start = self.origin_seconds
+
+    def close_socket(self) -> None:
+        if self.ws is not None:
+            self.ws.close()
+            self.ws = None
+
+    def close(self) -> None:
+        self.close_socket()
+        _touch_last_used(self.model_dir)
+
+    def append_frame(self, frame: bytes, emit) -> None:
+        if len(frame) == 0 or len(frame) % 2 != 0:
+            raise ASRError("Refusing to append an odd-length PCM frame.")
+        if should_rollover_nemo_session(self.bytes_in_session):
+            self.rollover(emit)
+        if self.ws is None:
+            self.open_session()
+        assert self.ws is not None
+        self.ws.send_binary(frame)
+        self.bytes_in_session += len(frame)
+        self._drain(emit, until_committed=False, timeout=0.01)
+
+    def rollover(self, emit) -> None:
+        if self.bytes_in_session <= 0 or self.ws is None:
+            self.open_session()
+            return
+        self._commit(emit)
+        self.origin_seconds += self.bytes_in_session / 32000.0
+        self.open_session()
+
+    def finish(self, emit) -> None:
+        try:
+            if self.ws is not None and self.bytes_in_session > 0:
+                self._commit(emit)
+        finally:
+            self.close()
+
+    def drain_idle(self, emit) -> None:
+        if self.ws is None:
+            return
+        self._drain(emit, until_committed=False, timeout=0.01)
+
+    def _await_session_created(self) -> None:
+        if self.ws is None:
+            return
+        deadline = time.monotonic() + WS_IDLE_TIMEOUT
+        while time.monotonic() < deadline:
+            remaining = deadline - time.monotonic()
+            self.ws.sock.settimeout(max(0.05, remaining))
             try:
-                raw = ws.recv_text()
-            except (socket.timeout, EOFError):
-                break
+                raw = self.ws.recv_text()
+            except socket.timeout:
+                continue
+            except EOFError as exc:
+                raise ASRError("NeMo realtime socket closed before the session started.") from exc
             if raw is None:
-                break
+                raise ASRError("NeMo realtime socket closed before the session started.")
             try:
                 ev = json.loads(raw)
             except json.JSONDecodeError:
                 continue
-            ev_type = ev.get("type")
-            if ev_type == "error":
-                err_obj = ev.get("error") or {}
-                msg = err_obj.get("message") if isinstance(err_obj, dict) else str(err_obj)
-                raise ASRError(f"Realtime ASR error: {msg}")
-            elif ev_type in ("conversation.item.input_audio_transcription.delta", "transcript.text.delta"):
-                delta = ev.get("delta") or ""
-                if delta:
-                    deltas.append(str(delta))
-            elif ev_type == "conversation.item.input_audio_transcription.completed":
-                tx = (ev.get("transcript") or ev.get("text") or "").strip()
-                if tx:
-                    completed_parts.append(tx)
-                saw_done = True
-            elif ev_type == "transcript.text.done":
-                tx = (ev.get("text") or ev.get("transcript") or "").strip()
-                if tx:
-                    completed_parts.append(tx)
-                saw_done = True
-    finally:
-        ws.close()
+            if not isinstance(ev, dict):
+                continue
+            if ev.get("type") == "error":
+                interpreted = interpret_nemo_server_event(ev) or {}
+                raise ASRError(f"NeMo realtime error: {interpreted.get('message')}")
+            if ev.get("type") == "session.created":
+                return
+        raise ASRError("NeMo realtime session did not start.")
 
-    _touch_last_used(model_dir)
-    if completed_parts:
-        return " ".join(completed_parts).strip()
-    return "".join(deltas).strip()
+    def _await_session_updated(self) -> None:
+        if self.ws is None:
+            return
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            remaining = deadline - time.monotonic()
+            self.ws.sock.settimeout(max(0.05, remaining))
+            try:
+                raw = self.ws.recv_text()
+            except socket.timeout:
+                return
+            except EOFError as exc:
+                raise ASRError("NeMo realtime socket closed before the session was updated.") from exc
+            if raw is None:
+                raise ASRError("NeMo realtime socket closed before the session was updated.")
+            try:
+                ev = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(ev, dict):
+                continue
+            if ev.get("type") == "error":
+                interpreted = interpret_nemo_server_event(ev) or {}
+                raise ASRError(f"NeMo realtime error: {interpreted.get('message')}")
+            if ev.get("type") == "session.updated":
+                return
+
+    def _commit(self, emit) -> None:
+        if self.ws is None:
+            return
+        self.ws.send_json(nemo_commit_payload())
+        self._drain(emit, until_committed=True, timeout=WS_IDLE_TIMEOUT)
+        leftover = "".join(self.deltas).strip()
+        self.deltas = []
+        if leftover:
+            end = self.origin_seconds + (self.bytes_in_session / 32000.0)
+            emit({
+                "type": "final",
+                "start": self.segment_start,
+                "end": end if end > self.segment_start else self.segment_start + 0.01,
+                "text": leftover,
+            })
+            self.segment_start = end
+
+    def _drain(self, emit, until_committed: bool, timeout: float) -> None:
+        if self.ws is None:
+            return
+        deadline = time.monotonic() + max(0.0, timeout)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            self.ws.sock.settimeout(remaining if until_committed else min(0.05, remaining))
+            try:
+                raw = self.ws.recv_text()
+            except socket.timeout:
+                if until_committed:
+                    continue
+                return
+            except EOFError:
+                return
+            if raw is None:
+                return
+            try:
+                ev = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(ev, dict):
+                continue
+            interpreted = interpret_nemo_server_event(ev)
+            if interpreted is None:
+                continue
+            if interpreted.get("type") == "error":
+                raise ASRError(f"NeMo realtime error: {interpreted.get('message')}")
+            if interpreted.get("type") == "partial":
+                self.deltas.append(str(interpreted.get("text") or ""))
+                emit(interpreted)
+                continue
+            if interpreted.get("type") == "final":
+                text = str(interpreted.get("text") or "").strip()
+                self.deltas = []
+                end = self.origin_seconds + (self.bytes_in_session / 32000.0)
+                if text:
+                    emit({
+                        "type": "final",
+                        "start": self.segment_start,
+                        "end": end if end > self.segment_start else self.segment_start + 0.01,
+                        "text": text,
+                    })
+                    self.segment_start = end
+                continue
+            if interpreted.get("type") == "committed" and until_committed:
+                return
+
+
+def run_nemo_speech(audio_path: Path, model: dict[str, Any], locale: dict[str, Any]) -> str:
+    _model_dir, port = ensure_nemo_server(model)
+    language = nemo_language_code(locale)
+    if str(model.get("id") or "") == "nemotron-speech-streaming-en-0.6b":
+        language = "en-US"
+    with tempfile.TemporaryDirectory(prefix="asr-nemo-") as tmp:
+        wav_path = Path(tmp) / "full.wav"
+        to_wav16k_file(audio_path, wav_path)
+        fields: list[tuple[str, str]] = [("response_format", "json")]
+        if language:
+            fields.append(("language", language))
+        body, content_type = _encode_multipart(
+            fields=fields,
+            file_field="file",
+            filename="full.wav",
+            file_bytes=wav_path.read_bytes(),
+            content_type="audio/wav",
+        )
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/v1/audio/transcriptions",
+            data=body,
+            headers={"Content-Type": content_type},
+            method="POST",
+        )
+        payload = _http_json_request(req, None, "NeMo transcription", loopback=True)
+    return str(payload.get("text") or "").strip()
+
+
+def run_nemo_speech_stream(pcm_path: Path, model: dict[str, Any], locale: dict[str, Any]) -> None:
+    if pcm_path.is_symlink():
+        raise ASRError(f"Refusing to stream a symlink: {pcm_path}")
+    deadline = time.monotonic() + 5.0
+    while not pcm_path.is_file():
+        if time.monotonic() >= deadline:
+            raise ASRError(f"Live PCM file not found: {pcm_path}")
+        time.sleep(0.05)
+
+    stop = threading.Event()
+
+    def watch_stdin() -> None:
+        try:
+            for line in sys.stdin:
+                if line.strip() == "stop":
+                    stop.set()
+                    return
+        except Exception:
+            pass
+        stop.set()
+
+    threading.Thread(target=watch_stdin, daemon=True).start()
+
+    def emit(event: dict[str, Any]) -> None:
+        sys.stdout.write(realtime_stream_line(event) + "\n")
+        sys.stdout.flush()
+
+    session = NemoRealtimePCMSession(model, locale)
+    frame_bytes = LIVE_PCM_FRAME_SAMPLES * 2
+    pending = bytearray()
+    try:
+        session.open_session()
+        with open(pcm_path, "rb", buffering=0) as handle:
+            while True:
+                chunk = handle.read(frame_bytes)
+                if chunk:
+                    pending.extend(chunk)
+                else:
+                    session.drain_idle(emit)
+                    if stop.is_set():
+                        break
+                    time.sleep(0.04)
+                    continue
+                while True:
+                    frame = pop_even_pcm_frame(pending, frame_bytes)
+                    if frame is None:
+                        break
+                    session.append_frame(frame, emit)
+        tail = pop_even_pcm_frame(pending, frame_bytes, allow_short=True)
+        if tail:
+            session.append_frame(tail, emit)
+        session.finish(emit)
+    except Exception as exc:
+        try:
+            emit({"type": "error", "message": str(exc)})
+        except Exception:
+            pass
+        session.close()
+        raise
 
 
 def run_whisper_cpp(audio_path: Path, model: dict[str, Any], locale: dict[str, Any]) -> str:
@@ -1459,6 +2153,8 @@ def dispatch(
         return run_llama_chat(audio_path, model, locale, segments_out=segments_out)
     if runtime == "llama_realtime":
         return run_llama_realtime(audio_path, model, locale)
+    if runtime == "nemo_speech":
+        return run_nemo_speech(audio_path, model, locale)
     if runtime == "llama_audio_transcriptions":
         return run_llama_audio_transcriptions(audio_path, model, locale)
     if runtime == "whisper_cpp":
@@ -1481,13 +2177,41 @@ def main(argv: list[str] | None = None) -> int:
         prog="asr-transcribe",
         description="Unified ASR transcription dispatcher backed by asr-catalog.json.",
     )
-    parser.add_argument("audio_file", help="Path to input audio file.")
-    parser.add_argument("output_txt", help="Path to output transcript text file.")
+    parser.add_argument("audio_file", nargs="?", default="", help="Path to input audio file.")
+    parser.add_argument("output_txt", nargs="?", default="", help="Path to output transcript text file.")
     parser.add_argument("--model", required=True, help="Model id from asr-catalog.json.")
     parser.add_argument("--locale", default="auto", help="Locale id or legacy alias from asr-catalog.json.")
+    parser.add_argument(
+        "--stream-pcm",
+        default="",
+        help="Tail a growing 16 kHz mono PCM16 file and print JSON caption events.",
+    )
     args = parser.parse_args(argv)
 
     secret = os.environ.get("LECTURE_NOTES_ASR_API_KEY", "").strip() or None
+
+    if args.stream_pcm:
+        pcm_path = Path(args.stream_pcm).expanduser().resolve()
+        try:
+            catalog = load_catalog()
+            model = find_model(catalog, args.model)
+            runtime = str(model.get("runtime") or "")
+            if runtime not in ("llama_realtime", "nemo_speech"):
+                die(f"Model '{args.model}' is not a realtime streaming model.", code=1, secret=secret)
+            locale = normalize_locale(catalog, args.locale)
+            if runtime == "nemo_speech":
+                run_nemo_speech_stream(pcm_path, model, locale)
+            else:
+                run_llama_realtime_stream(pcm_path, model, locale)
+            return 0
+        except ASRError as e:
+            die(f"Error: {e}", code=1, secret=secret)
+        except Exception as e:
+            die(f"Unexpected error: {e}", code=1, secret=secret)
+
+    if not args.audio_file or not args.output_txt:
+        die("audio_file and output_txt are required unless --stream-pcm is set.", code=2, secret=secret)
+
     audio_path = Path(args.audio_file).expanduser().resolve()
     output_path = Path(args.output_txt).expanduser().resolve()
 

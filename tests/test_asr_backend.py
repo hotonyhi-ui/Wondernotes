@@ -206,6 +206,7 @@ class TestCatalogSchema(unittest.TestCase):
             "apple_speech",
             "llama_chat",
             "llama_realtime",
+            "nemo_speech",
             "llama_audio_transcriptions",
             "whisper_cpp",
             "cloud_openai",
@@ -551,8 +552,18 @@ class TestASRTranscribeCloud(unittest.TestCase):
 class TestManageASRServers(unittest.TestCase):
     def test_build_servers_and_alias_resolution(self) -> None:
         servers = mgr_mod.build_servers(CATALOG_PATH, ROOT / "models")
-        for expected in ("granite", "qwen-yue-hk", "qwen3-asr-1.7b", "qwen3-asr-0.6b", "voxtral-mini-4b-rt"):
+        for expected in (
+            "granite",
+            "qwen-yue-hk",
+            "qwen3-asr-1.7b",
+            "qwen3-asr-0.6b",
+            "voxtral-mini-4b-rt",
+            "nemotron-speech-streaming-en-0.6b",
+            "nemotron-3.5-asr-streaming-0.6b",
+        ):
             self.assertIn(expected, servers)
+        self.assertEqual(servers["nemotron-speech-streaming-en-0.6b"]["pidfile"], "nemo-speech.pid")
+        self.assertEqual(servers["nemotron-3.5-asr-streaming-0.6b"]["port"], 8188)
         self.assertEqual(mgr_mod.resolve_server_key("qwen", servers), "qwen-yue-hk")
         self.assertEqual(mgr_mod.resolve_server_key("qwen3-asr-1.7b-yue-hk", servers), "qwen-yue-hk")
         self.assertEqual(mgr_mod.resolve_server_key("granite-5.0-2b", servers), "granite")
@@ -605,6 +616,8 @@ class TestManageASRServers(unittest.TestCase):
         self.assertIn("qwen-yue-hk", stopped_keys)
         self.assertIn("qwen3-asr-1.7b", stopped_keys)
         self.assertIn("voxtral-mini-4b-rt", stopped_keys)
+        self.assertIn("nemotron-speech-streaming-en-0.6b", stopped_keys)
+        self.assertIn("nemotron-3.5-asr-streaming-0.6b", stopped_keys)
 
     def test_stop_server_refuses_non_server_pid(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -719,6 +732,8 @@ class TestManageASRServers(unittest.TestCase):
         self.assertFalse(mgr_mod._is_managed_server_args("/usr/bin/tail -f /tmp/llama-server.log"))
         self.assertTrue(mgr_mod._is_managed_server_args("/opt/app/llama-server --host 127.0.0.1 --port 8181", expected_port=8181))
         self.assertFalse(mgr_mod._is_managed_server_args("/opt/app/llama-server --host 127.0.0.1 --port 18181", expected_port=8181))
+        self.assertTrue(mgr_mod._is_managed_server_args("/opt/app/nemo-speech serve --host 127.0.0.1 --port 8187", expected_port=8187))
+        self.assertFalse(mgr_mod._is_managed_server_args("/usr/bin/tail -f /tmp/nemo-speech.log"))
 
         # 8. save-lecture-note handles --title --vault safely
         save_script = ROOT / "save-lecture-note"
@@ -739,6 +754,256 @@ class TestManageASRServers(unittest.TestCase):
             self.assertEqual(saved_path.parent, vault.resolve())
             mode = saved_path.stat().st_mode & 0o777
             self.assertEqual(mode, 0o600)
+
+
+class TestRealtimeStreamProtocol(unittest.TestCase):
+    def test_pcm_frames_stay_even(self) -> None:
+        pending = bytearray(b"\x01\x02\x03\x04\x05")
+        frame = asr_mod.pop_even_pcm_frame(pending, 4)
+        self.assertEqual(frame, b"\x01\x02\x03\x04")
+        self.assertEqual(bytes(pending), b"\x05")
+        self.assertIsNone(asr_mod.pop_even_pcm_frame(pending, 4))
+        self.assertIsNone(asr_mod.pop_even_pcm_frame(pending, 4, allow_short=True))
+        pending.append(0)
+        tail = asr_mod.pop_even_pcm_frame(pending, 4, allow_short=True)
+        self.assertEqual(tail, b"\x05\x00")
+        self.assertEqual(len(pending), 0)
+
+    def test_commit_payload_is_final_only(self) -> None:
+        payload = asr_mod.realtime_commit_payload()
+        self.assertEqual(payload["type"], "input_audio_buffer.commit")
+        self.assertIs(payload["final"], True)
+        self.assertNotIn("partial", payload)
+
+    def test_short_audio_commits_once_at_the_end(self) -> None:
+        actions = self._plan(total_samples=16000, frame_samples=1600, budget_seconds=10.0)
+        self.assertEqual(actions.count("commit"), 1)
+        self.assertEqual(actions[-1], "commit")
+        self.assertTrue(all(action == "append" for action in actions[:-1]))
+
+    def test_rollover_happens_before_the_context_budget(self) -> None:
+        actions = self._plan(total_samples=16000 * 3, frame_samples=1600, budget_seconds=1.0)
+        commits = [index for index, action in enumerate(actions) if action == "commit"]
+        self.assertGreaterEqual(len(commits), 3)
+        self.assertNotEqual(actions[0], "commit")
+        self.assertEqual(actions[-1], "commit")
+        for action in actions:
+            self.assertIn(action, ("append", "commit"))
+        # A commit is the rollover or the final commit, never a periodic one between short frames.
+        for index, action in enumerate(actions[:-1]):
+            if action != "commit":
+                continue
+            self.assertEqual(actions[index + 1], "append")
+
+    def test_stream_events_and_server_messages(self) -> None:
+        line = asr_mod.realtime_stream_line({"type": "final", "start": 0.0, "end": 1.5, "text": "hello"})
+        parsed = json.loads(line)
+        self.assertEqual(parsed["type"], "final")
+        self.assertEqual(parsed["text"], "hello")
+        self.assertNotIn("\n", line)
+
+        partial = asr_mod.interpret_realtime_server_event({"type": "transcript.text.delta", "delta": "hel"})
+        self.assertEqual(partial, {"type": "partial", "text": "hel"})
+        final = asr_mod.interpret_realtime_server_event({
+            "type": "conversation.item.input_audio_transcription.completed",
+            "transcript": "hello",
+        })
+        self.assertEqual(final, {"type": "final", "text": "hello"})
+        self.assertIsNone(asr_mod.interpret_realtime_server_event({"type": "session.created"}))
+        error = asr_mod.interpret_realtime_server_event({"type": "error", "error": {"message": "boom"}})
+        self.assertEqual(error, {"type": "error", "message": "boom"})
+
+    def test_realtime_server_launch_uses_zero_temperature(self) -> None:
+        self.assertEqual(asr_mod.llama_server_extra_args({"runtime": "llama_realtime"}), ["--temp", "0"])
+        self.assertEqual(asr_mod.llama_server_extra_args({"runtime": "llama_chat"}), [])
+        self.assertAlmostEqual(asr_mod.realtime_session_budget_seconds(), 4096 * 0.08 * 0.75)
+
+    def _plan(self, total_samples: int, frame_samples: int, budget_seconds: float) -> list[str]:
+        """Mirror RealtimePCMSession.append_frame: roll over only before the next frame."""
+        actions: list[str] = []
+        pending = bytearray(b"\x00\x00" * total_samples)
+        samples = 0
+        frame_bytes = frame_samples * 2
+
+        def take(allow_short: bool) -> bytes | None:
+            return asr_mod.pop_even_pcm_frame(pending, frame_bytes, allow_short=allow_short)
+
+        while True:
+            frame = take(False)
+            if frame is None:
+                break
+            if asr_mod.should_rollover_realtime_session(samples, budget_seconds=budget_seconds):
+                actions.append("commit")
+                samples = 0
+            actions.append("append")
+            samples += len(frame) // 2
+        tail = take(True)
+        if tail:
+            if asr_mod.should_rollover_realtime_session(samples, budget_seconds=budget_seconds):
+                actions.append("commit")
+                samples = 0
+            actions.append("append")
+            samples += len(tail) // 2
+        if samples > 0:
+            actions.append("commit")
+        return actions
+
+
+class TestNemotronCatalogAndEngine(unittest.TestCase):
+    def setUp(self) -> None:
+        self.catalog = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
+
+    def _model(self, model_id: str) -> dict[str, Any]:
+        return next(model for model in self.catalog["models"] if model["id"] == model_id)
+
+    def test_catalog_entries(self) -> None:
+        english = self._model("nemotron-speech-streaming-en-0.6b")
+        self.assertEqual(english["runtime"], "nemo_speech")
+        self.assertEqual(english["port"], 8187)
+        self.assertEqual(english["serverKey"], "nemotron-speech-streaming-en-0.6b")
+        self.assertTrue(english["fastLiveEligible"])
+        self.assertEqual(english["supportedLanguages"], ["en_US"])
+        self.assertEqual(len(english["files"]), 1)
+        self.assertEqual(english["files"][0]["filename"], "nemotron-speech-streaming-en-0.6b.q8_0.gguf")
+        self.assertEqual(english["files"][0]["sizeBytes"], 699872960)
+        self.assertEqual(english["files"][0]["sha256"], "d9a01898d2a611c8764e23a1c2f45e70bbd5a425dc4de93692ac951dd603812d")
+        self.assertEqual(english["diskSizeBytes"], 699872960)
+
+        multi = self._model("nemotron-3.5-asr-streaming-0.6b")
+        self.assertEqual(multi["runtime"], "nemo_speech")
+        self.assertEqual(multi["port"], 8188)
+        self.assertTrue(multi["fastLiveEligible"])
+        self.assertNotIn("yue_HK", multi["supportedLanguages"])
+        self.assertIn("auto", multi["supportedLanguages"])
+        self.assertIn("zh_TW", multi["supportedLanguages"])
+        self.assertIn("zh_CN", multi["supportedLanguages"])
+        self.assertIn("ar_SA", multi["supportedLanguages"])
+        self.assertEqual(multi["files"][0]["filename"], "nemotron-3.5-asr-streaming-0.6b.q8_0.gguf")
+        self.assertEqual(multi["files"][0]["sizeBytes"], 742090464)
+        self.assertEqual(multi["files"][0]["sha256"], "3fc991d3badad7277c11030a7519832cddaf2057aafed6d4b25147e953a070b1")
+
+        languages = {item["id"]: item["defaultModelId"] for item in self.catalog["languages"]}
+        self.assertEqual(languages["en_US"], "granite-5.0-2b")
+        self.assertEqual(languages["yue_HK"], "qwen3-asr-1.7b-yue-hk")
+
+    def test_language_mapping(self) -> None:
+        self.assertEqual(asr_mod.nemo_language_code({"id": "en_US"}), "en-US")
+        self.assertEqual(asr_mod.nemo_language_code({"id": "zh_TW"}), "zh-CN")
+        self.assertEqual(asr_mod.nemo_language_code({"id": "zh_CN"}), "zh-CN")
+        self.assertEqual(asr_mod.nemo_language_code({"id": "ar_SA"}), "ar-AR")
+        self.assertEqual(asr_mod.nemo_language_code({"id": "auto"}), "auto")
+        self.assertIsNone(asr_mod.nemo_language_code({"id": "yue_HK"}))
+
+    def test_nemo_stream_events(self) -> None:
+        partial = asr_mod.interpret_nemo_server_event({
+            "type": "conversation.item.input_audio_transcription.delta",
+            "delta": "hel",
+        })
+        self.assertEqual(partial, {"type": "partial", "text": "hel"})
+        final = asr_mod.interpret_nemo_server_event({
+            "type": "conversation.item.input_audio_transcription.completed",
+            "transcript": "hello",
+        })
+        self.assertEqual(final, {"type": "final", "text": "hello"})
+        self.assertIsNone(asr_mod.interpret_nemo_server_event({"type": "session.created"}))
+        committed = asr_mod.interpret_nemo_server_event({"type": "input_audio_buffer.committed"})
+        self.assertEqual(committed, {"type": "committed"})
+        error = asr_mod.interpret_nemo_server_event({"type": "error", "message": "boom"})
+        self.assertEqual(error, {"type": "error", "message": "boom"})
+        nested = asr_mod.interpret_nemo_server_event({"type": "error", "error": {"message": "nested"}})
+        self.assertEqual(nested, {"type": "error", "message": "nested"})
+        update = asr_mod.nemo_session_update("zh-CN")
+        self.assertEqual(update["type"], "session.update")
+        self.assertEqual(update["session"]["sample_rate"], 16000)
+        self.assertEqual(update["session"]["language"], "zh-CN")
+        self.assertEqual(asr_mod.nemo_commit_payload(), {"type": "input_audio_buffer.commit"})
+        self.assertFalse(asr_mod.should_rollover_nemo_session(0))
+        self.assertTrue(asr_mod.should_rollover_nemo_session(100, budget_bytes=100))
+        self.assertEqual(asr_mod.nemo_session_budget_bytes(), int(512 * 1024 * 1024 * 0.75))
+
+    def test_starting_one_engine_stops_the_other(self) -> None:
+        lock = mock.Mock()
+        model_dir = Path("/tmp/nemo-model")
+        model_path = Path("/tmp/nemo-model/model.gguf")
+        nemo = {"id": "nemotron-speech-streaming-en-0.6b", "name": "Nemotron", "port": 8187}
+        llama = {"id": "qwen3-asr-0.6b", "name": "Qwen", "port": 8183}
+
+        with mock.patch.object(asr_mod, "_acquire_server_lock", return_value=lock):
+            with mock.patch.object(asr_mod, "_release_server_lock"):
+                with mock.patch.object(asr_mod, "_resolve_model_files", return_value=(model_dir, model_path, None)):
+                    with mock.patch.object(asr_mod, "_server_ready", return_value=True):
+                        with mock.patch.object(asr_mod, "_managed_pid_matches", return_value=True):
+                            with mock.patch.object(asr_mod, "_touch_last_used"):
+                                with mock.patch.object(asr_mod, "_stop_other_servers") as stop_for_nemo:
+                                    asr_mod.ensure_nemo_server(nemo)
+                                stop_for_nemo.assert_called_once_with("nemotron-speech-streaming-en-0.6b")
+                                with mock.patch.object(asr_mod, "_stop_other_servers") as stop_for_llama:
+                                    asr_mod.ensure_llama_server(llama)
+                                stop_for_llama.assert_called_once_with("qwen3-asr-0.6b")
+
+    def test_missing_nemo_binary_and_weight(self) -> None:
+        lock = mock.Mock()
+        model = {"id": "nemotron-speech-streaming-en-0.6b", "name": "Nemotron", "port": 8187}
+        missing_bin = Path("/tmp/wondernotes-missing-nemo-speech")
+        present_bin = Path(__file__)
+        missing_weight = Path("/tmp/wondernotes-missing-nemotron.gguf")
+
+        with mock.patch.object(asr_mod, "_acquire_server_lock", return_value=lock):
+            with mock.patch.object(asr_mod, "_release_server_lock"):
+                with mock.patch.object(asr_mod, "_stop_other_servers"):
+                    with mock.patch.object(asr_mod, "_server_ready", return_value=False):
+                        with mock.patch.object(asr_mod, "_resolve_model_files", return_value=(missing_weight.parent, missing_weight, None)):
+                            with mock.patch.object(asr_mod, "NEMO_BIN", missing_bin):
+                                with self.assertRaises(asr_mod.ASRError) as missing_binary:
+                                    asr_mod.ensure_nemo_server(model)
+                            self.assertIn("Missing nemo-speech binary", str(missing_binary.exception))
+                            with mock.patch.object(asr_mod, "NEMO_BIN", present_bin):
+                                with self.assertRaises(asr_mod.ASRError) as missing_model:
+                                    asr_mod.ensure_nemo_server(model)
+                            self.assertIn("Missing model file", str(missing_model.exception))
+
+    def test_stop_others_keeps_selected_nemotron(self) -> None:
+        servers = mgr_mod.build_servers(CATALOG_PATH, ROOT / "models")
+        stopped_keys: list[str] = []
+
+        def fake_stop_cfg(cfg: dict[str, Any]) -> str:
+            stopped_keys.append(cfg["server_key"])
+            return cfg["server_key"]
+
+        with mock.patch.object(mgr_mod, "build_servers", return_value=servers):
+            with mock.patch.object(mgr_mod, "_stop_server_cfg", side_effect=fake_stop_cfg):
+                with mock.patch("sys.stdout", io.StringIO()):
+                    rc = mgr_mod.cmd_stop_others("nemotron-3.5-asr-streaming-0.6b")
+
+        self.assertEqual(rc, 0)
+        self.assertNotIn("nemotron-3.5-asr-streaming-0.6b", stopped_keys)
+        self.assertIn("nemotron-speech-streaming-en-0.6b", stopped_keys)
+        self.assertIn("qwen3-asr-0.6b", stopped_keys)
+        self.assertIn("granite", stopped_keys)
+
+    def test_finished_transcription_posts_mapped_language(self) -> None:
+        captured: list[urllib.request.Request] = []
+
+        def fake_urlopen(req: Any, timeout: float = 0) -> FakeHTTPResponse:
+            captured.append(req)
+            return FakeHTTPResponse({"text": "hello"})
+
+        model = self._model("nemotron-3.5-asr-streaming-0.6b")
+        locale = {"id": "zh_TW"}
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = Path(tmp) / "clip.wav"
+            make_wav(wav)
+            with mock.patch.object(asr_mod, "ensure_nemo_server", return_value=(Path(tmp), 8188)):
+                with mock.patch.object(asr_mod, "to_wav16k_file", side_effect=lambda src, dest: dest.write_bytes(src.read_bytes()) or dest):
+                    with mock.patch.object(asr_mod.urllib.request, "urlopen", side_effect=fake_urlopen):
+                        text = asr_mod.run_nemo_speech(wav, model, locale)
+
+        self.assertEqual(text, "hello")
+        self.assertEqual(len(captured), 1)
+        self.assertTrue(captured[0].full_url.endswith("/v1/audio/transcriptions"))
+        body = captured[0].data or b""
+        self.assertIn(b"zh-CN", body)
+        self.assertIn(b"full.wav", body)
 
 
 if __name__ == "__main__":

@@ -3035,7 +3035,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         popup.menu?.addItem(autoItem)
 
         let appleLocales = currentState?.appleSupportedLocales ?? []
-        let fastModels = ASRModelCatalog.shared.fastLocalLiveModels()
+        let fastModels = ASRModelCatalog.shared.livePreviewChoices()
         for model in fastModels {
             let installed = model.runtime == "apple_speech"
                 || ASRModelCatalog.shared.isModelInstalled(model, appleSupportedLocales: appleLocales)
@@ -3594,7 +3594,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         }
         if let chunkPopup = chunkIntervalPopUp {
             selectDoubleItem(in: chunkPopup, value: settings.liveTranscriptChunkSeconds)
-            chunkPopup.isEnabled = settings.liveTranscriptEnabled
+            chunkPopup.isEnabled = chunkIntervalControlEnabled()
         }
         if let silenceSwitch = silenceAlertSwitch {
             silenceSwitch.state = settings.silenceAlertEnabled ? .on : .off
@@ -4231,8 +4231,19 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
     @objc private func handleLiveTranscriptChanged(_ sender: NSSwitch) {
         let enabled = (sender.state == .on)
         settings.liveTranscriptEnabled = enabled
-        chunkIntervalPopUp?.isEnabled = enabled
+        chunkIntervalPopUp?.isEnabled = chunkIntervalControlEnabled()
         actions.onSettingsChanged()
+    }
+
+    private func chunkIntervalControlEnabled() -> Bool {
+        guard settings.liveTranscriptEnabled else { return false }
+        let locale = settings.defaultLocaleIdentifier
+        let model = ASRModelCatalog.shared.resolveEffectiveLiveModel(
+            for: locale,
+            settings: settings,
+            appleSupportedLocales: currentState?.appleSupportedLocales ?? []
+        )
+        return !model.isNativeStreaming
     }
 
     @objc private func handleChunkIntervalChanged(_ sender: NSPopUpButton) {

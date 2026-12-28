@@ -219,6 +219,8 @@ final class SystemAudioRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @un
     private var lastAppendedWritePTS: CMTime?
     private var appendedBufferCount = 0
     private var writerError: Error?
+    private var pcmWriter: LivePCMWriter?
+    var livePCMURL: URL? { pcmWriter?.url }
 
     // Pause / resume. While paused, incoming audio is dropped. After resume, later
     // buffers are shifted back in time by the paused gap so the file stays continuous.
@@ -269,6 +271,11 @@ final class SystemAudioRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @un
         self.assetWriter = writer
         self.audioInput = input
         super.init()
+        if let sidecar = LivePCMWriter(alongside: outputURL) {
+            self.pcmWriter = sidecar
+        } else {
+            fputs("Live PCM sidecar unavailable; live captions will use chunked transcription.\n", stderr)
+        }
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
@@ -341,6 +348,7 @@ final class SystemAudioRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @un
         }
 
         if audioInput.append(bufferToWrite) {
+            pcmWriter?.append(sampleBuffer: bufferToWrite)
             lastAppendedPTS = pts
             lastAppendedWritePTS = writePTS
             let duration = CMSampleBufferGetDuration(sampleBuffer)
@@ -511,16 +519,24 @@ final class SystemAudioRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @un
     }
 
     func cancel() {
-        audioQueue.sync {
+        let pcmURL: URL? = audioQueue.sync {
             isFinishing = true
             assetWriter.cancelWriting()
+            let url = pcmWriter?.url
+            pcmWriter?.close()
+            pcmWriter = nil
+            return url
         }
         try? FileManager.default.removeItem(at: outputURL)
+        if let pcmURL {
+            try? FileManager.default.removeItem(at: pcmURL)
+        }
     }
 
     func finish() async throws -> RecordingSummary {
         let state: (started: Bool, count: Int, duration: Double, priorError: Error?) = audioQueue.sync {
             isFinishing = true
+            pcmWriter?.close()
             let duration: Double
             if let firstPTS, let lastEndPTS {
                 let seconds = CMTimeGetSeconds(CMTimeSubtract(lastEndPTS, firstPTS))
@@ -537,6 +553,10 @@ final class SystemAudioRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @un
         if !state.started || state.count == 0 {
             assetWriter.cancelWriting()
             try? FileManager.default.removeItem(at: outputURL)
+            if let pcmURL = pcmWriter?.url {
+                try? FileManager.default.removeItem(at: pcmURL)
+            }
+            pcmWriter = nil
             if let priorError = state.priorError {
                 throw priorError
             }
@@ -652,6 +672,9 @@ struct LectureRecorderCLI {
 
         print("Recording Mac system audio (playback only, microphone off)...")
         print("Output file: \(outputURL.path)")
+        if let pcmURL = recorder.livePCMURL {
+            print("Live PCM: \(pcmURL.path)")
+        }
         print("Press Command-Shift-S to stop recording.")
         fflush(stdout)
 

@@ -390,6 +390,78 @@
       "summary": "Mistral 13-language realtime ASR via llama-server /v1/realtime (~3.6 GB)."
     },
     {
+      "id": "nemotron-speech-streaming-en-0.6b",
+      "name": "Nemotron Speech Streaming 0.6B",
+      "shortName": "Nemotron EN",
+      "kind": "local",
+      "runtime": "nemo_speech",
+      "provider": null,
+      "apiModel": null,
+      "serverKey": "nemotron-speech-streaming-en-0.6b",
+      "port": 8187,
+      "modelDir": "nemotron-speech-streaming-en-0.6b",
+      "promptStyle": null,
+      "chunkSeconds": null,
+      "files": [
+        {
+          "filename": "nemotron-speech-streaming-en-0.6b.q8_0.gguf",
+          "role": "model",
+          "url": "https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b/resolve/main/nemotron-speech-streaming-en-0.6b.q8_0.gguf",
+          "sizeBytes": 699872960,
+          "sha256": "d9a01898d2a611c8764e23a1c2f45e70bbd5a425dc4de93692ac951dd603812d"
+        }
+      ],
+      "supportedLanguages": ["en_US"],
+      "fastLiveEligible": true,
+      "diskSizeBytes": 699872960,
+      "downloadable": true,
+      "summary": "English cache-aware streaming ASR via NeMo-Speech.cpp (~0.7 GB)."
+    },
+    {
+      "id": "nemotron-3.5-asr-streaming-0.6b",
+      "name": "Nemotron 3.5 ASR Streaming 0.6B",
+      "shortName": "Nemotron 3.5",
+      "kind": "local",
+      "runtime": "nemo_speech",
+      "provider": null,
+      "apiModel": null,
+      "serverKey": "nemotron-3.5-asr-streaming-0.6b",
+      "port": 8188,
+      "modelDir": "nemotron-3.5-asr-streaming-0.6b",
+      "promptStyle": null,
+      "chunkSeconds": null,
+      "files": [
+        {
+          "filename": "nemotron-3.5-asr-streaming-0.6b.q8_0.gguf",
+          "role": "model",
+          "url": "https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b/resolve/main/nemotron-3.5-asr-streaming-0.6b.q8_0.gguf",
+          "sizeBytes": 742090464,
+          "sha256": "3fc991d3badad7277c11030a7519832cddaf2057aafed6d4b25147e953a070b1"
+        }
+      ],
+      "supportedLanguages": [
+        "en_US",
+        "zh_TW",
+        "zh_CN",
+        "ja_JP",
+        "ko_KR",
+        "fr_FR",
+        "de_DE",
+        "es_ES",
+        "it_IT",
+        "pt_PT",
+        "nl_NL",
+        "ru_RU",
+        "ar_SA",
+        "hi_IN",
+        "auto"
+      ],
+      "fastLiveEligible": true,
+      "diskSizeBytes": 742090464,
+      "downloadable": true,
+      "summary": "Multilingual cache-aware streaming ASR via NeMo-Speech.cpp (~0.7 GB)."
+    },
+    {
       "id": "cohere-transcribe-2.0",
       "name": "Cohere Transcribe 2.0 (2B)",
       "shortName": "Cohere 2.0",

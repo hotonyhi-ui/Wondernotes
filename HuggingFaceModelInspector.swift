@@ -38,6 +38,7 @@ enum CustomASRRuntimeOption: String, CaseIterable, Identifiable {
     case llamaQwenASR
     case llamaGranite
     case llamaVoxtralRealtime
+    case nemoSpeech
     case whisperCpp
 
     var id: String { rawValue }
@@ -47,6 +48,7 @@ enum CustomASRRuntimeOption: String, CaseIterable, Identifiable {
         case .llamaAudioTranscriptions: return "llama_audio_transcriptions"
         case .llamaQwenASR, .llamaGranite: return "llama_chat"
         case .llamaVoxtralRealtime: return "llama_realtime"
+        case .nemoSpeech: return "nemo_speech"
         case .whisperCpp: return "whisper_cpp"
         }
     }
@@ -55,7 +57,7 @@ enum CustomASRRuntimeOption: String, CaseIterable, Identifiable {
         switch self {
         case .llamaQwenASR: return "qwen_asr"
         case .llamaGranite: return "granite"
-        case .llamaAudioTranscriptions, .llamaVoxtralRealtime, .whisperCpp: return nil
+        case .llamaAudioTranscriptions, .llamaVoxtralRealtime, .nemoSpeech, .whisperCpp: return nil
         }
     }
 
@@ -67,7 +69,7 @@ enum CustomASRRuntimeOption: String, CaseIterable, Identifiable {
         switch self {
         case .llamaGranite: return 120
         case .llamaAudioTranscriptions, .llamaQwenASR, .llamaVoxtralRealtime: return 30
-        case .whisperCpp: return nil
+        case .nemoSpeech, .whisperCpp: return nil
         }
     }
 
@@ -76,7 +78,8 @@ enum CustomASRRuntimeOption: String, CaseIterable, Identifiable {
         case .llamaAudioTranscriptions: return "llama-server (/v1/audio/transcriptions — Cohere 2, general)"
         case .llamaQwenASR: return "llama-server (Qwen3-ASR format)"
         case .llamaGranite: return "llama-server (Granite Speech format)"
-        case .llamaVoxtralRealtime: return "llama-server (Voxtral Realtime /v1/realtime)"
+        case .llamaVoxtralRealtime: return "llama-server streaming (/v1/realtime)"
+        case .nemoSpeech: return "NeMo-Speech.cpp streaming"
         case .whisperCpp: return "whisper.cpp (GGML .bin)"
         }
     }
@@ -289,19 +292,40 @@ enum HuggingFaceModelInspector {
             return .whisperCpp
         }
         let haystack = "\(repoID) \(firstFile?.rfilename ?? "")".lowercased()
+        let repoName = repoID.lowercased()
+        if repoName.contains("nemotron") && (repoName.contains("asr") || repoName.contains("speech-streaming")) {
+            return .nemoSpeech
+        }
         if haystack.contains("qwen3-asr") || haystack.contains("qwen3_asr") {
             return .llamaQwenASR
         }
         if haystack.contains("granite") {
             return .llamaGranite
         }
-        if haystack.contains("voxtral") && haystack.contains("realtime") {
+        if Self.looksLikeLlamaRealtime(haystack) {
             return .llamaVoxtralRealtime
         }
         if haystack.contains("cohere-transcribe") || haystack.contains("cohere_asr") {
             return .llamaAudioTranscriptions
         }
         return .llamaAudioTranscriptions
+    }
+
+    static func looksLikeLlamaRealtime(_ haystack: String) -> Bool {
+        let text = haystack.lowercased()
+        if text.contains("voxtral") && text.contains("realtime") {
+            return true
+        }
+        if text.contains("realtime1") {
+            return true
+        }
+        if (text.contains("fish-audio") || text.contains("fishaudio")) && text.contains("realtime") {
+            return true
+        }
+        if text.contains("lfm3") && (text.contains("audio") || text.contains("omni")) {
+            return true
+        }
+        return false
     }
 
     static func defaultDisplayName(repoID: String, weightFile: HFRepoFile) -> String {
@@ -354,7 +378,7 @@ enum HuggingFaceModelInspector {
         ]
 
         var totalBytes = max(0, weightFile.sizeBytes)
-        if runtimeOption != .whisperCpp, let mmprojFile {
+        if runtimeOption != .whisperCpp, runtimeOption != .nemoSpeech, let mmprojFile {
             let mmName = URL(fileURLWithPath: mmprojFile.rfilename).lastPathComponent
             files.append(
                 ASRModelFileSpec(

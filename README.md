@@ -57,12 +57,19 @@ Do not disable Gatekeeper globally.
 tools/llama-b13418/llama-server
 ```
 
-2. Optional: install the local Whisper runtime at `tools/whisper/whisper-transcribe` if you want Whisper Large v3 Turbo.
-3. Download the model weights you want into `models/`. Defaults used by the app:
+2. Optional: install NeMo-Speech.cpp and place the `nemo-speech` binary at:
+
+```text
+tools/nemo-speech/nemo-speech
+```
+
+Nemotron catalog models use this engine. Choosing a Nemotron model starts NeMo-Speech.cpp and stops `llama-server`. Choosing a llama.cpp model stops NeMo.
+3. Optional: install the local Whisper runtime at `tools/whisper/whisper-transcribe` if you want Whisper Large v3 Turbo.
+4. Download the model weights you want into `models/`. Defaults used by the app:
    - English: `models/granite-speech-5.0-2b/` with `granite-speech-5.0-2b-Q8_0.gguf` and `mmproj-model-f16.gguf`
    - Cantonese: `models/qwen3-asr-cantonese-hk/` with `Qwen3-ASR-1.7B-Cantonese-HK.Q6_K_H.gguf` and `Qwen3-ASR-1.7B-Cantonese-HK.mmproj-Q8_0.gguf`
    - Mandarin: Apple SpeechTranscriber `zh_TW` is built into macOS 26 and does not need a downloaded GGUF
-4. Other catalog models can be downloaded later from **Settings → Engines**.
+5. Other catalog models can be downloaded later from **Settings → Engines**.
 
 For a source checkout, keep `tools/` and `models/` next to `build.sh`. If you run `Wondernotes.app` from `/Applications`, put those folders in `~/Library/Application Support/Lecture Notes/`.
 
