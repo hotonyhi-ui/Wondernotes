@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import errno
 import fcntl
 import hashlib
 import ipaddress
@@ -406,6 +407,51 @@ def _read_server_api_key(model_dir: Path) -> str | None:
         return None
 
 
+_MANAGED_SERVER_NAMES = ("llama-server", "whisper-server", "nemo-speech")
+
+
+def _ps_bin() -> str:
+    return "/bin/ps" if os.access("/bin/ps", os.X_OK) else (shutil.which("ps") or "/bin/ps")
+
+
+def _ps_field(pid: int, field: str) -> str | None:
+    try:
+        proc = subprocess.run(
+            [_ps_bin(), "-p", str(pid), "-o", field],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            env=_child_env(),
+        )
+    except Exception:
+        return None
+    if proc.returncode != 0:
+        return None
+    value = proc.stdout.strip()
+    return value or None
+
+
+def _executable_name_from_ps_args(args: str) -> str:
+    """Return the server binary name from unquoted `ps` args.
+
+    macOS `ps` does not quote paths, so `shlex.split` breaks on
+    `~/Library/Application Support/...`.
+    """
+    text = args.strip()
+    for name in _MANAGED_SERVER_NAMES:
+        if re.match(rf"^(?:.*[/\\])?{re.escape(name)}(?:\s|$)", text):
+            return name
+    try:
+        argv = shlex.split(text)
+    except ValueError:
+        argv = text.split()
+    return Path(argv[0]).name if argv else ""
+
+
+def _ps_args_have_port(args: str, port: int) -> bool:
+    return re.search(rf"(?:^|\s)--port(?:\s+|=){int(port)}(?:\s|$)", args) is not None
+
+
 def _managed_pid_matches(
     model_dir: Path,
     port: int,
@@ -422,22 +468,14 @@ def _managed_pid_matches(
         os.kill(pid, 0)
     except (ValueError, OSError):
         return False
-    ps_bin = "/bin/ps" if os.access("/bin/ps", os.X_OK) else (shutil.which("ps") or "/bin/ps")
-    try:
-        proc = subprocess.run([ps_bin, "-p", str(pid), "-o", "args="], capture_output=True, text=True, timeout=2.0, env=_child_env())
-        if proc.returncode != 0:
-            return False
-        argv = shlex.split(proc.stdout.strip())
-    except Exception:
+    comm = _ps_field(pid, "comm=")
+    args = _ps_field(pid, "args=")
+    if not args:
         return False
-    if not argv or Path(argv[0]).name != binary_name:
+    exe_name = Path(comm).name if comm else _executable_name_from_ps_args(args)
+    if exe_name != binary_name:
         return False
-    for idx, token in enumerate(argv):
-        if token == "--port" and idx + 1 < len(argv) and argv[idx + 1] == str(port):
-            return True
-        if token == f"--port={port}":
-            return True
-    return False
+    return _ps_args_have_port(args, port)
 
 
 def _server_ready(port: int, timeout: float = 1.5) -> bool:
@@ -820,6 +858,17 @@ def run_llama_chat(
     return _join_chunks(parts, str(locale["id"]))
 
 
+def _is_temporary_socket_error(exc: BaseException) -> bool:
+    """macOS SSL sockets often raise errno 35 instead of socket.timeout."""
+    if isinstance(exc, (socket.timeout, TimeoutError, BlockingIOError, InterruptedError)):
+        return True
+    return isinstance(exc, OSError) and getattr(exc, "errno", None) in {
+        errno.EAGAIN,
+        errno.EWOULDBLOCK,
+        errno.EINTR,
+    }
+
+
 class _LocalWebSocket:
     """Minimal stdlib RFC 6455 client for localhost ws:// connections."""
 
@@ -877,7 +926,14 @@ class _LocalWebSocket:
 
     def _recv_exact(self, n: int) -> bytes:
         while len(self.buf) < n:
-            chunk = self.sock.recv(max(4096, n - len(self.buf)))
+            try:
+                chunk = self.sock.recv(max(4096, n - len(self.buf)))
+            except Exception as exc:
+                if _is_temporary_socket_error(exc):
+                    if self.buf:
+                        continue
+                    raise socket.timeout from exc
+                raise
             if not chunk:
                 raise EOFError("WebSocket connection closed.")
             self.buf.extend(chunk)
@@ -1115,7 +1171,14 @@ class _GeminiLiveWebSocket:
 
     def _recv_exact(self, n: int) -> bytes:
         while len(self.buf) < n:
-            chunk = self.sock.recv(max(4096, n - len(self.buf)))
+            try:
+                chunk = self.sock.recv(max(4096, n - len(self.buf)))
+            except Exception as exc:
+                if _is_temporary_socket_error(exc):
+                    if self.buf:
+                        continue
+                    raise socket.timeout from exc
+                raise
             if not chunk:
                 raise EOFError("Gemini Live WebSocket connection closed.")
             self.buf.extend(chunk)
@@ -1248,8 +1311,10 @@ class GeminiLiveSession:
         while time.monotonic() < deadline:
             try:
                 raw = self.ws.recv_text()
-            except socket.timeout:
-                continue
+            except Exception as exc:
+                if _is_temporary_socket_error(exc):
+                    continue
+                raise
             if raw is None:
                 raise ASRError("Gemini Live session closed during setup.")
             try:
@@ -1274,9 +1339,9 @@ class GeminiLiveSession:
                 return
             try:
                 raw = ws.recv_text()
-            except socket.timeout:
-                continue
             except Exception as exc:
+                if _is_temporary_socket_error(exc):
+                    continue
                 if not self._stop.is_set():
                     with self._lock:
                         self.error = redact_secret(str(exc), self.api_key)
@@ -1817,12 +1882,14 @@ class RealtimePCMSession:
             self.ws.sock.settimeout(remaining if until_done else min(0.05, remaining))
             try:
                 raw = self.ws.recv_text()
-            except socket.timeout:
-                if until_done:
-                    continue
-                return
-            except EOFError:
-                return
+            except Exception as exc:
+                if _is_temporary_socket_error(exc):
+                    if until_done:
+                        continue
+                    return
+                if isinstance(exc, EOFError):
+                    return
+                raise
             if raw is None:
                 return
             try:
@@ -2032,10 +2099,12 @@ class NemoRealtimePCMSession:
             self.ws.sock.settimeout(max(0.05, remaining))
             try:
                 raw = self.ws.recv_text()
-            except socket.timeout:
-                continue
-            except EOFError as exc:
-                raise ASRError("NeMo realtime socket closed before the session started.") from exc
+            except Exception as exc:
+                if _is_temporary_socket_error(exc):
+                    continue
+                if isinstance(exc, EOFError):
+                    raise ASRError("NeMo realtime socket closed before the session started.") from exc
+                raise
             if raw is None:
                 raise ASRError("NeMo realtime socket closed before the session started.")
             try:
@@ -2060,10 +2129,12 @@ class NemoRealtimePCMSession:
             self.ws.sock.settimeout(max(0.05, remaining))
             try:
                 raw = self.ws.recv_text()
-            except socket.timeout:
-                return
-            except EOFError as exc:
-                raise ASRError("NeMo realtime socket closed before the session was updated.") from exc
+            except Exception as exc:
+                if _is_temporary_socket_error(exc):
+                    return
+                if isinstance(exc, EOFError):
+                    raise ASRError("NeMo realtime socket closed before the session was updated.") from exc
+                raise
             if raw is None:
                 raise ASRError("NeMo realtime socket closed before the session was updated.")
             try:
@@ -2106,12 +2177,14 @@ class NemoRealtimePCMSession:
             self.ws.sock.settimeout(remaining if until_committed else min(0.05, remaining))
             try:
                 raw = self.ws.recv_text()
-            except socket.timeout:
-                if until_committed:
-                    continue
-                return
-            except EOFError:
-                return
+            except Exception as exc:
+                if _is_temporary_socket_error(exc):
+                    if until_committed:
+                        continue
+                    return
+                if isinstance(exc, EOFError):
+                    return
+                raise
             if raw is None:
                 return
             try:

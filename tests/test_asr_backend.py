@@ -861,6 +861,24 @@ class TestManageASRServers(unittest.TestCase):
         self.assertFalse(mgr_mod._is_managed_server_args("/opt/app/llama-server --host 127.0.0.1 --port 18181", expected_port=8181))
         self.assertTrue(mgr_mod._is_managed_server_args("/opt/app/nemo-speech serve --host 127.0.0.1 --port 8187", expected_port=8187))
         self.assertFalse(mgr_mod._is_managed_server_args("/usr/bin/tail -f /tmp/nemo-speech.log"))
+        spaced = (
+            "/Users/tony/Library/Application Support/Lecture Notes/tools/"
+            "nemo-speech/nemo-speech serve --host 127.0.0.1 --port 8188"
+        )
+        self.assertTrue(mgr_mod._is_managed_server_args(spaced, expected_port=8188))
+        self.assertFalse(mgr_mod._is_managed_server_args(spaced, expected_port=8187))
+        self.assertEqual(asr_mod._executable_name_from_ps_args(spaced), "nemo-speech")
+        self.assertTrue(asr_mod._ps_args_have_port(spaced, 8188))
+        llama_spaced = (
+            "/Users/tony/Library/Application Support/Lecture Notes/tools/"
+            "llama-b13418/llama-server --host 127.0.0.1 --port 8181"
+        )
+        self.assertTrue(mgr_mod._is_managed_server_args(llama_spaced, expected_port=8181))
+        self.assertEqual(asr_mod._executable_name_from_ps_args(llama_spaced), "llama-server")
+        self.assertTrue(asr_mod._is_temporary_socket_error(socket.timeout()))
+        self.assertTrue(asr_mod._is_temporary_socket_error(BlockingIOError(35, "Resource temporarily unavailable")))
+        self.assertTrue(asr_mod._is_temporary_socket_error(OSError(35, "Resource temporarily unavailable")))
+        self.assertFalse(asr_mod._is_temporary_socket_error(OSError(54, "Connection reset by peer")))
 
         # 8. save-lecture-note handles --title --vault safely
         save_script = ROOT / "save-lecture-note"
