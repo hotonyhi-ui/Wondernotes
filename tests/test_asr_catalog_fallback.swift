@@ -40,6 +40,26 @@ struct ASRCatalogFallbackTests {
         expect(!resolved.id.isEmpty, "empty catalog still resolves a fallback model")
         expect(resolved.id == "apple-speech", "empty catalog falls back to Apple Speech")
 
+        let bundledCatalog = ASRModelCatalog(
+            catalogURL: URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("asr-catalog.json"),
+            modelsRootURL: tmpDir.appendingPathComponent("missing-models", isDirectory: true),
+            customModelsFileURL: tmpDir.appendingPathComponent("custom-asr-models.json")
+        )
+        if let granite = bundledCatalog.model(id: "granite-5.0-2b") {
+            expect(granite.downloadable, "Granite Speech is downloadable when the files are missing")
+            expect(granite.files.allSatisfy { $0.url?.contains("huggingface.co") == true }, "Granite Speech files have Hugging Face URLs")
+            expect(!granite.summary.localizedCaseInsensitiveContains("pre-installed"), "Granite Speech is not labeled pre-installed")
+        } else {
+            expect(false, "bundled catalog includes Granite Speech")
+        }
+        if let cantonese = bundledCatalog.model(id: "qwen3-asr-1.7b-yue-hk") {
+            expect(cantonese.downloadable, "Cantonese Qwen3-ASR is downloadable when the files are missing")
+            expect(cantonese.files.allSatisfy { $0.url?.contains("huggingface.co") == true }, "Cantonese Qwen3-ASR files have Hugging Face URLs")
+            expect(!cantonese.summary.localizedCaseInsensitiveContains("pre-installed"), "Cantonese Qwen3-ASR is not labeled pre-installed")
+        } else {
+            expect(false, "bundled catalog includes Cantonese Qwen3-ASR")
+        }
+
         if failed > 0 {
             fputs("FAILED: \(failed) failed, \(passed) passed\n", stderr)
             exit(1)

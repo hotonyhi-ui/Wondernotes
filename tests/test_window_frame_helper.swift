@@ -271,6 +271,33 @@ struct TestWindowFrameHelper {
         expectEqual(MainWindowTheme.bgLiveCard.alphaComponent > 0, true, "bgLiveCard visible")
         expectEqual(MainWindowTheme.borderLiveCard.alphaComponent > 0, true, "borderLiveCard visible")
 
+        // 11b. Opening a side pane on a 1280-wide display stays inside the visible frame
+        do {
+            let narrow = NSRect(x: 0, y: 72, width: 1280, height: 698)
+            let current = NSRect(x: 0, y: 80, width: 1280, height: 690)
+            let opened = WindowFrameHelper.clampedFrameForSideToggle(
+                currentFrame: current,
+                opening: true,
+                paneWidth: 320,
+                otherOpenPaneWidth: 640,
+                minCanvasWidth: 540,
+                visibleFrame: narrow,
+                anchorRightEdge: false
+            )
+            expectApprox(opened.width, 1280, "summary open stays within a 1280-wide display")
+            expectApprox(opened.maxX, narrow.maxX, "summary open does not overflow the right edge")
+            let closed = WindowFrameHelper.clampedFrameForSideToggle(
+                currentFrame: opened,
+                opening: false,
+                paneWidth: 260,
+                otherOpenPaneWidth: 640,
+                minCanvasWidth: 540,
+                visibleFrame: narrow,
+                anchorRightEdge: false
+            )
+            expectEqual(closed.width <= 1280, true, "summary close stays within the display")
+        }
+
         // 12. Existing clampedFrameForDrawerToggle and clampedDrawerWidth remain intact
         do {
             let legacy = WindowFrameHelper.clampedFrameForDrawerToggle(

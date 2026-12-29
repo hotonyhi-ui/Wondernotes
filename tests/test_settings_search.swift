@@ -74,16 +74,24 @@ enum SettingsSearchTests {
         expect(searchField != nil, "settings window contains a search field")
         expect(searchField?.placeholderString == "Search settings", "search field placeholder is Search settings")
 
+        let widthBeforeSearch = controller.window?.frame.width ?? 0
         searchField?.stringValue = "folder"
         controller.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: searchField))
         expect(controller.isSearchActive, "typing folder activates search")
         expect(headerTitle(in: root) == "Search", "search mode updates the detail header")
         expect(resultTitles(in: root).contains(where: { $0.contains("Notes Folder") }), "search results include Notes Folder")
+        expect(abs((controller.window?.frame.width ?? 0) - widthBeforeSearch) < 1, "settings search does not widen the window")
+
+        searchField?.stringValue = "gemini"
+        controller.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: searchField))
+        expect(controller.isSearchActive, "typing gemini activates search")
+        expect(abs((controller.window?.frame.width ?? 0) - widthBeforeSearch) < 1, "gemini search does not widen the window")
 
         searchField?.stringValue = ""
         controller.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: searchField))
         expect(!controller.isSearchActive, "clearing the field leaves search")
         expect(headerTitle(in: root) == "General", "clearing search restores the current section")
+        expect(abs((controller.window?.frame.width ?? 0) - widthBeforeSearch) < 1, "clearing search restores the previous window width")
 
         controller.selectSection(.notesStorage)
         root.layoutSubtreeIfNeeded()

@@ -61,6 +61,10 @@ struct ASRModelSpec: Codable, Equatable, Identifiable {
         kind == .cloud
     }
 
+    var isNativeStreaming: Bool {
+        runtime == "apple_speech" || runtime == "llama_realtime" || runtime == "nemo_speech" || runtime == "cloud_gemini_live"
+    }
+
     var formattedDiskSize: String {
         if diskSizeBytes > 0 {
             return ByteCountFormatter.string(fromByteCount: diskSizeBytes, countStyle: .file)
@@ -546,6 +550,11 @@ final class ASRModelCatalog {
         models.filter { $0.isLocal && $0.fastLiveEligible }
     }
 
+    /// Fast chunk models plus any native streaming model, including ones downloaded from Hugging Face.
+    func livePreviewChoices() -> [ASRModelSpec] {
+        models.filter { $0.isLocal && ($0.fastLiveEligible || $0.isNativeStreaming) }
+    }
+
     func resolveEffectiveFinalModel(
         for languageID: String,
         settings: AppSettings,
@@ -635,6 +644,10 @@ final class ASRModelCatalog {
             settings: settings,
             appleSupportedLocales: appleSupportedLocales
         )
+
+        if finalModel.isNativeStreaming {
+            return finalModel
+        }
 
         guard settings.useFastLocalModelForLivePreview,
               finalModel.isCloud || !finalModel.fastLiveEligible else {

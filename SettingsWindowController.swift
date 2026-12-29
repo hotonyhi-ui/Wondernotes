@@ -472,6 +472,8 @@ private final class SettingsSearchResultButton: NSButton {
         translatesAutoresizingMaskIntoConstraints = false
         cell?.wraps = true
         cell?.lineBreakMode = .byWordWrapping
+        setContentHuggingPriority(.defaultLow, for: .horizontal)
+        setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
         updateAppearance()
     }
@@ -512,6 +514,16 @@ private final class SettingsSearchResultButton: NSButton {
 
     func refreshLocalization() {
         updateAppearance()
+    }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: NSView.noIntrinsicMetric, height: max(48, super.intrinsicContentSize.height))
+    }
+
+    override func layout() {
+        super.layout()
+        cell?.wraps = true
+        cell?.lineBreakMode = .byWordWrapping
     }
 
     private func updateAppearance() {
@@ -853,6 +865,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
     private var sidebarButtons: [SettingsSection: SettingsSidebarButton] = [:]
     private let searchField = NSSearchField()
     private var searchQuery = ""
+    private var windowWidthBeforeSearch: CGFloat?
     private let headerTitleLabel = NSTextField(labelWithString: "")
     private let headerSubtitleLabel = NSTextField(labelWithString: "")
     private let scrollView = NSScrollView()
@@ -1012,6 +1025,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         win.titlebarAppearsTransparent = true
         win.isReleasedWhenClosed = false
         win.minSize = Self.minWindowSize
+        win.maxSize = NSSize(width: 10_000, height: 10_000)
         win.backgroundColor = MainWindowTheme.bgCanvas
         win.delegate = self
 
@@ -1174,6 +1188,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         headerSubtitleLabel.textColor = .secondaryLabelColor
         headerSubtitleLabel.lineBreakMode = .byTruncatingTail
         headerSubtitleLabel.setContentHuggingPriority(.required, for: .vertical)
+        headerSubtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         headerSubtitleLabel.translatesAutoresizingMaskIntoConstraints = false
 
         let headerDivider = SettingsHairlineView()
@@ -1297,11 +1312,16 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
 
     private func applySearchQuery(_ raw: String) {
         stopActiveShortcutRecording()
-        searchQuery = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nextQuery = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if searchQuery.isEmpty, !nextQuery.isEmpty {
+            windowWidthBeforeSearch = window?.frame.width
+        }
+        searchQuery = nextQuery
         updateSidebarSelection()
         if isWindowLoaded {
             renderCurrentSection()
         }
+        restoreWindowWidthAfterSearchIfNeeded()
     }
 
     private func clearSearch(rerender: Bool) {
@@ -1313,6 +1333,29 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         if rerender, isWindowLoaded {
             renderCurrentSection()
         }
+        restoreWindowWidthAfterSearchIfNeeded()
+    }
+
+    private func restoreWindowWidthAfterSearchIfNeeded() {
+        guard let window else { return }
+        let visibleWidth = (window.screen ?? NSScreen.main)?.visibleFrame.width ?? Self.defaultWindowSize.width
+        window.maxSize = NSSize(width: visibleWidth, height: 10_000)
+        let targetWidth = min(windowWidthBeforeSearch ?? window.frame.width, visibleWidth)
+        if searchQuery.isEmpty {
+            windowWidthBeforeSearch = nil
+        }
+        guard abs(window.frame.width - targetWidth) > 0.5 else { return }
+        var frame = window.frame
+        frame.size.width = max(Self.minWindowSize.width, targetWidth)
+        if let visible = (window.screen ?? NSScreen.main)?.visibleFrame {
+            if frame.maxX > visible.maxX {
+                frame.origin.x = visible.maxX - frame.width
+            }
+            if frame.minX < visible.minX {
+                frame.origin.x = visible.minX
+            }
+        }
+        window.setFrame(frame, display: true)
     }
 
     func controlTextDidChange(_ obj: Notification) {
@@ -3035,7 +3078,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         popup.menu?.addItem(autoItem)
 
         let appleLocales = currentState?.appleSupportedLocales ?? []
-        let fastModels = ASRModelCatalog.shared.fastLocalLiveModels()
+        let fastModels = ASRModelCatalog.shared.livePreviewChoices()
         for model in fastModels {
             let installed = model.runtime == "apple_speech"
                 || ASRModelCatalog.shared.isModelInstalled(model, appleSupportedLocales: appleLocales)
@@ -3594,7 +3637,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         }
         if let chunkPopup = chunkIntervalPopUp {
             selectDoubleItem(in: chunkPopup, value: settings.liveTranscriptChunkSeconds)
-            chunkPopup.isEnabled = settings.liveTranscriptEnabled
+            chunkPopup.isEnabled = chunkIntervalControlEnabled()
         }
         if let silenceSwitch = silenceAlertSwitch {
             silenceSwitch.state = settings.silenceAlertEnabled ? .on : .off
@@ -4231,8 +4274,19 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
     @objc private func handleLiveTranscriptChanged(_ sender: NSSwitch) {
         let enabled = (sender.state == .on)
         settings.liveTranscriptEnabled = enabled
-        chunkIntervalPopUp?.isEnabled = enabled
+        chunkIntervalPopUp?.isEnabled = chunkIntervalControlEnabled()
         actions.onSettingsChanged()
+    }
+
+    private func chunkIntervalControlEnabled() -> Bool {
+        guard settings.liveTranscriptEnabled else { return false }
+        let locale = settings.defaultLocaleIdentifier
+        let model = ASRModelCatalog.shared.resolveEffectiveLiveModel(
+            for: locale,
+            settings: settings,
+            appleSupportedLocales: currentState?.appleSupportedLocales ?? []
+        )
+        return !model.isNativeStreaming
     }
 
     @objc private func handleChunkIntervalChanged(_ sender: NSPopUpButton) {

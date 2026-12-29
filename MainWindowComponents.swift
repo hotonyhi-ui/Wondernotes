@@ -1971,12 +1971,34 @@ final class TranscriptDrawerView: NSView {
 
     private let leftBorderView = ThemedDividerView()
     private let headerBottomBorderView = ThemedDividerView()
+    private let headerView = NSView()
+    private var headerHeightConstraint: NSLayoutConstraint!
+    private var titleCenterYConstraint: NSLayoutConstraint!
+    private var titleTopConstraint: NSLayoutConstraint!
+    private var liveDotCenterYConstraint: NSLayoutConstraint!
+    private var liveDotTopConstraint: NSLayoutConstraint!
+    private var copyCenterYConstraint: NSLayoutConstraint!
+    private var copyTopConstraint: NSLayoutConstraint!
+    private var engineCenterYConstraint: NSLayoutConstraint!
+    private var engineTopConstraint: NSLayoutConstraint!
+    private var engineLeadingToTitleConstraint: NSLayoutConstraint!
+    private var engineLeadingToHeaderConstraint: NSLayoutConstraint!
+    private var engineTrailingToCopyConstraint: NSLayoutConstraint!
+    private var engineTrailingToHeaderConstraint: NSLayoutConstraint!
+    private var titleTrailingToEngineConstraint: NSLayoutConstraint!
+    private var titleTrailingToCopyConstraint: NSLayoutConstraint!
+    private var usesStackedHeader = false
     private let liveDotViewImpl = DynamicCircleDotView(diameter: 7, color: .tertiaryLabelColor)
     var liveDotView: NSView { liveDotViewImpl }
     private let titleLabel = NSTextField(labelWithString: L10n.tr("transcript.live_title"))
     private let copyButton = HoverAwareButton()
     var copyButtonToolTip: String? { copyButton.toolTip }
     var cancelRetranscribeToolTip: String? { cancelRetranscribeButton.toolTip }
+    var titleFitsWithoutTruncationForTesting: Bool {
+        titleLabel.layoutSubtreeIfNeeded()
+        let needed = titleLabel.intrinsicContentSize.width
+        return needed <= 1 || titleLabel.frame.width + 0.5 >= min(needed, 72)
+    }
     private let engineStack = NSStackView()
     private weak var languagePopup: NSView?
     private weak var modelPopup: NSView?
@@ -2051,14 +2073,14 @@ final class TranscriptDrawerView: NSView {
         addSubview(leftBorderView)
 
         // Header
-        let headerView = NSView()
         headerView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(headerView)
 
         titleLabel.font = .systemFont(ofSize: 12.5, weight: .semibold)
         titleLabel.textColor = .labelColor
         titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        titleLabel.setContentHuggingPriority(.required, for: .horizontal)
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
 
         let copyConfig = NSImage.SymbolConfiguration(pointSize: 12, weight: .medium)
@@ -2099,6 +2121,9 @@ final class TranscriptDrawerView: NSView {
         modelUsedLabel.lineBreakMode = .byTruncatingTail
         modelUsedLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         modelUsedLabel.isHidden = true
+
+        engineStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        engineStack.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
         configureHeaderChip(retranscribeButton, title: L10n.tr("transcript.retranscribe"), action: #selector(handleRetranscribeClicked))
         configureHeaderChip(confirmRetranscribeButton, title: L10n.tr("transcript.transcribe"), action: #selector(handleConfirmRetranscribe))
@@ -2183,21 +2208,12 @@ final class TranscriptDrawerView: NSView {
             headerView.leadingAnchor.constraint(equalTo: leftBorderView.trailingAnchor),
             headerView.trailingAnchor.constraint(equalTo: trailingAnchor),
             headerView.topAnchor.constraint(equalTo: topAnchor),
-            headerView.heightAnchor.constraint(equalToConstant: 40),
 
             liveDotView.leadingAnchor.constraint(equalTo: headerView.leadingAnchor, constant: 14),
-            liveDotView.centerYAnchor.constraint(equalTo: headerView.centerYAnchor),
 
             titleLabel.leadingAnchor.constraint(equalTo: liveDotView.trailingAnchor, constant: 8),
-            titleLabel.centerYAnchor.constraint(equalTo: headerView.centerYAnchor),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: engineStack.leadingAnchor, constant: -8),
-
-            engineStack.trailingAnchor.constraint(equalTo: copyButton.leadingAnchor, constant: -6),
-            engineStack.centerYAnchor.constraint(equalTo: headerView.centerYAnchor),
-            engineStack.leadingAnchor.constraint(greaterThanOrEqualTo: titleLabel.trailingAnchor, constant: 8),
 
             copyButton.trailingAnchor.constraint(equalTo: headerView.trailingAnchor, constant: -10),
-            copyButton.centerYAnchor.constraint(equalTo: headerView.centerYAnchor),
             copyButton.widthAnchor.constraint(equalToConstant: 26),
             copyButton.heightAnchor.constraint(equalToConstant: 26),
 
@@ -2215,6 +2231,32 @@ final class TranscriptDrawerView: NSView {
             latestButton.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -14),
         ])
 
+        headerHeightConstraint = headerView.heightAnchor.constraint(equalToConstant: 40)
+        liveDotCenterYConstraint = liveDotView.centerYAnchor.constraint(equalTo: headerView.centerYAnchor)
+        liveDotTopConstraint = liveDotView.topAnchor.constraint(equalTo: headerView.topAnchor, constant: 12)
+        titleCenterYConstraint = titleLabel.centerYAnchor.constraint(equalTo: liveDotView.centerYAnchor)
+        titleTopConstraint = titleLabel.centerYAnchor.constraint(equalTo: liveDotView.centerYAnchor)
+        copyCenterYConstraint = copyButton.centerYAnchor.constraint(equalTo: liveDotView.centerYAnchor)
+        copyTopConstraint = copyButton.centerYAnchor.constraint(equalTo: liveDotView.centerYAnchor)
+        engineCenterYConstraint = engineStack.centerYAnchor.constraint(equalTo: headerView.centerYAnchor)
+        engineTopConstraint = engineStack.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 6)
+        engineLeadingToTitleConstraint = engineStack.leadingAnchor.constraint(greaterThanOrEqualTo: titleLabel.trailingAnchor, constant: 8)
+        engineLeadingToHeaderConstraint = engineStack.leadingAnchor.constraint(equalTo: headerView.leadingAnchor, constant: 14)
+        engineTrailingToCopyConstraint = engineStack.trailingAnchor.constraint(equalTo: copyButton.leadingAnchor, constant: -6)
+        engineTrailingToHeaderConstraint = engineStack.trailingAnchor.constraint(equalTo: headerView.trailingAnchor, constant: -10)
+        titleTrailingToEngineConstraint = titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: engineStack.leadingAnchor, constant: -8)
+        titleTrailingToCopyConstraint = titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: copyButton.leadingAnchor, constant: -8)
+        NSLayoutConstraint.activate([
+            headerHeightConstraint,
+            liveDotCenterYConstraint,
+            titleCenterYConstraint,
+            copyCenterYConstraint,
+            engineCenterYConstraint,
+            engineLeadingToTitleConstraint,
+            engineTrailingToCopyConstraint,
+            titleTrailingToEngineConstraint,
+        ])
+
         applyEngineHeaderVisibility()
 
         scrollView.contentView.postsBoundsChangedNotifications = true
@@ -2230,6 +2272,25 @@ final class TranscriptDrawerView: NSView {
             name: .appLanguageDidChange,
             object: nil
         )
+    }
+
+    private func updateHeaderLayoutForWidth() {
+        let shouldStack = bounds.width > 0 && bounds.width < 520
+        guard shouldStack != usesStackedHeader else { return }
+        usesStackedHeader = shouldStack
+        headerHeightConstraint.constant = shouldStack ? 68 : 40
+        liveDotCenterYConstraint.isActive = !shouldStack
+        liveDotTopConstraint.isActive = shouldStack
+        titleCenterYConstraint.isActive = true
+        copyCenterYConstraint.isActive = true
+        engineCenterYConstraint.isActive = !shouldStack
+        engineTopConstraint.isActive = shouldStack
+        engineLeadingToTitleConstraint.isActive = !shouldStack
+        engineLeadingToHeaderConstraint.isActive = shouldStack
+        engineTrailingToCopyConstraint.isActive = !shouldStack
+        engineTrailingToHeaderConstraint.isActive = shouldStack
+        titleTrailingToEngineConstraint.isActive = !shouldStack
+        titleTrailingToCopyConstraint.isActive = shouldStack
     }
 
     @objc private func handleAppLanguageDidChange() {
@@ -2257,6 +2318,8 @@ final class TranscriptDrawerView: NSView {
         self.modelPopup = modelPopup
         languagePopup.translatesAutoresizingMaskIntoConstraints = false
         modelPopup.translatesAutoresizingMaskIntoConstraints = false
+        languagePopup.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        modelPopup.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         if languagePopup.superview !== engineStack {
             engineStack.insertArrangedSubview(languagePopup, at: 0)
         }
@@ -2847,6 +2910,7 @@ final class TranscriptDrawerView: NSView {
 
     override func layout() {
         super.layout()
+        updateHeaderLayoutForWidth()
         if isHighlightActive,
            let idx = currentPlaybackState.activeWordIndex,
            playbackWordTokens.indices.contains(idx) {

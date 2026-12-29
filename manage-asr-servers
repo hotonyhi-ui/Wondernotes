@@ -12,6 +12,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -80,7 +82,7 @@ LEGACY_ALIASES: dict[str, str] = {
     "qwen": "qwen-yue-hk",
 }
 
-MANAGED_BINARIES = ("llama-server", "whisper-server")
+MANAGED_BINARIES = ("llama-server", "whisper-server", "nemo-speech")
 
 
 def _ps_bin() -> str:
@@ -158,7 +160,12 @@ def build_servers(
         if model_dir == models_root or not model_dir.is_relative_to(models_root):
             continue
         runtime = model.get("runtime") or ""
-        pidfile = "whisper-server.pid" if runtime == "whisper_server" else "llama-server.pid"
+        if runtime == "whisper_server":
+            pidfile = "whisper-server.pid"
+        elif runtime == "nemo_speech":
+            pidfile = "nemo-speech.pid"
+        else:
+            pidfile = "llama-server.pid"
         files = model.get("files") or []
         servers[server_key] = {
             "server_key": server_key,
@@ -226,34 +233,34 @@ def _ps_args(pid: int) -> str | None:
     return args if args else None
 
 
-def _split_ps_command(command: str) -> tuple[str, str]:
-    """Split `ps` args into executable path and remainder.
+def _executable_name_from_ps_args(args: str) -> str:
+    """Return the server binary name from unquoted `ps` args.
 
-    macOS `ps -o args=` does not quote paths, so a binary under
-    `Application Support` cannot be parsed with shlex.split().
+    macOS `ps` does not quote paths, so `shlex.split` breaks on
+    `~/Library/Application Support/...`.
     """
-    text = command.strip()
-    for idx, char in enumerate(text):
-        if char == " " and idx + 1 < len(text) and text[idx + 1] == "-":
-            return text[:idx], text[idx + 1 :]
-    return text, ""
+    text = args.strip()
+    for name in MANAGED_BINARIES:
+        if re.match(rf"^(?:.*[/\\])?{re.escape(name)}(?:\s|$)", text):
+            return name
+    try:
+        argv = shlex.split(text)
+    except ValueError:
+        argv = text.split()
+    return Path(argv[0]).name if argv else ""
+
+
+def _ps_args_have_port(args: str, port: int) -> bool:
+    return re.search(rf"(?:^|\s)--port(?:\s+|=){int(port)}(?:\s|$)", args) is not None
 
 
 def _is_managed_server_args(args: str | None, expected_port: int | None = None) -> bool:
     if not args:
         return False
-    executable, rest = _split_ps_command(args)
-    if Path(executable).name not in MANAGED_BINARIES:
+    if _executable_name_from_ps_args(args) not in MANAGED_BINARIES:
         return False
     if expected_port is not None:
-        port_str = str(expected_port)
-        tokens = rest.split()
-        for idx, token in enumerate(tokens):
-            if token == "--port" and idx + 1 < len(tokens) and tokens[idx + 1] == port_str:
-                return True
-            if token == f"--port={port_str}":
-                return True
-        return False
+        return _ps_args_have_port(args, expected_port)
     return True
 
 

@@ -589,7 +589,7 @@ private final class DrawerResizeHandleView: NSView {
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDelegate, NSTextFieldDelegate, NSPopoverDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDelegate, NSTextFieldDelegate, NSPopoverDelegate, NSMenuItemValidation {
     private static let defaultSidebarWidth: CGFloat = SpacesSidebarView.preferredWidth
     private static let minSidebarWidth: CGFloat = SpacesSidebarView.minWidth
     private static let maxSidebarWidth: CGFloat = SpacesSidebarView.maxWidth
@@ -711,6 +711,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private var notesSaveWorkItem: DispatchWorkItem?
     private var liveNotesSaveWorkItem: DispatchWorkItem?
     private var titleSaveWorkItem: DispatchWorkItem?
+    private var windowWidthBeforeSummaryOpen: CGFloat?
+    private var windowOriginBeforeSummaryOpen: NSPoint?
     private var hasSavedScratchpadNotes = false
     private var isSyncingNotes = false
     private var isSyncingTitle = false
@@ -778,11 +780,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private var liveAwaitingModel = false
     private var liveStartedAt: Date?
     private var liveChunkSeconds = 6.0
+    private var livePCMPath: String?
+    private var liveUsesNativeStream = false
+    private var liveStreamFellBack = false
+    private var liveStreamDidStart = false
+    private var liveStreamFinishCompleted = false
+    private var liveStreamFinishSession: Int?
+    private var liveStreamFinishFooter: String?
+    private var liveStreamFinishUpdateDrawer: Bool?
+    private var liveCaption = LiveCaptionAssembler()
+    private var liveStreamModel: ASRModelSpec?
+    private var liveStreamLocaleID = ""
+    private var liveStreamAppleLocale = ""
+    private var liveSpeechSession: AppleLiveSpeechSession?
+    private var liveRealtimeProcess: Process?
+    private var liveRealtimeInput: Pipe?
+    private var liveRealtimeLineBuffer = ""
     private var liveLogPath: String { LectureNotesPaths.liveLogURL.path }
     private var recordingURL: URL?
     private var busy = false
 
     private var recorderPath: String { LectureNotesPaths.helperPath("lecture-recorder") }
+    private var asrDispatcherPath: String { LectureNotesPaths.helperPath("asr-transcribe") }
     private var transcribePath: String { LectureNotesPaths.helperPath("transcribe-recording") }
     private var summarizePath: String { LectureNotesPaths.helperPath("summarize-transcript") }
     private var savePath: String { LectureNotesPaths.helperPath("save-lecture-note") }
@@ -1682,6 +1701,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         registerConfiguredScratchpadHotKey()
         window.initialFirstResponder = noteTitleField
         window.makeKeyAndOrderFront(nil)
+        clampMainWindowToVisibleScreen()
         window.makeFirstResponder(nil)
         NSApp.activate(ignoringOtherApps: true)
         updateMenuBar()
@@ -1698,6 +1718,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         }
         populateLanguagePopup(supportedIds: [])
         loadLanguageOptions()
+        if selectedLectureID == nil, let newest = libraryStore.lectures.first {
+            selectLecture(id: newest.id)
+        }
         startServerPollTimer()
         refreshServerStatus()
         #if !WONDERNOTES_RELEASE
@@ -1988,6 +2011,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let recordingItem = NSMenuItem()
         mainMenu.addItem(recordingItem)
         let recordingMenu = NSMenu(title: L10n.tr("menu.recording"))
+        recordingMenu.autoenablesItems = true
         let stopItem = NSMenuItem(title: L10n.tr("menu.recording.stop"), action: #selector(stopRecording), keyEquivalent: "S")
         stopItem.keyEquivalentModifierMask = [.command, .shift]
         stopItem.target = self
@@ -2033,8 +2057,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         return false
     }
 
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(stopRecording) {
+            return recorder?.isRunning == true && canStopRecording
+        }
+        if menuItem.action == #selector(insertTimestamp) {
+            let recording = recorder?.isRunning == true
+            return recording && (isViewingActiveRecording || floatingPill?.isKeyWindow == true)
+        }
+        return true
+    }
+
+    func windowDidChangeScreen(_ notification: Notification) {
+        clampMainWindowToVisibleScreen()
+    }
+
     func windowDidResize(_ notification: Notification) {
-        guard let window else { return }
+        guard let window, sidebarWidthConstraint != nil, drawerWidthConstraint != nil, summaryWidthConstraint != nil else { return }
         let windowWidth = window.contentView?.bounds.width ?? window.frame.width
         // Keep currentSidebarWidth/currentDrawerWidth/currentSummaryWidth intact so re-widening restores preferred widths.
         let reservedSummaryWidth = isSummaryOpen ? Self.minSummaryWidth : 0
@@ -2131,10 +2170,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             self.templatePopUpObserver = nil
         }
         globalHotKeys.unregisterAll()
+        liveSpeechSession?.requestStop()
+        if let liveRealtimeProcess, liveRealtimeProcess.isRunning {
+            liveRealtimeProcess.terminate()
+        }
         if let recorder, recorder.isRunning {
             recorder.interrupt()
             recorder.waitUntilExit()
         }
+        removeLivePCMFile()
         serverPollTimer?.invalidate()
         serverPollTimer = nil
         if shouldStopServersOnQuit(), let serversScript = resolvedManageServersPath() {
@@ -2269,6 +2313,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                 }
                 continue
             }
+            if line.hasPrefix("Live PCM: ") {
+                noteLivePCMLine(line)
+                continue
+            }
             recorderOutput += line + "\n"
             noteLiveAudioPath(from: line)
             appendedVisibleLine = true
@@ -2284,6 +2332,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         recorderLineBuffer = ""
         if tail.hasSuffix("\r") { tail.removeLast() }
         if tail.hasPrefix("AUDIO_LEVEL ") { return }
+        if tail.hasPrefix("Live PCM: ") {
+            noteLivePCMLine(tail)
+            return
+        }
         recorderOutput += tail
         if !tail.hasSuffix("\n") {
             recorderOutput += "\n"
@@ -2431,6 +2483,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             libraryStore.upsertLecture(record)
             activeRecordingID = record.id
 
+            let streamStillOpen = liveUsesNativeStream && !liveStreamFellBack && (liveSpeechSession != nil || liveRealtimeProcess != nil)
             if wasViewingLive {
                 selectedLectureID = record.id
                 lectureSelection.replace(primaryID: record.id, selectedIDs: [record.id], anchorID: record.id)
@@ -2439,11 +2492,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                 updateAudioPlayerBar(for: record)
                 transcriptDrawerView.setTimedSegments(liveTimedSegments.isEmpty ? nil : liveTimedSegments)
                 transcriptDrawerView.clearPlaybackHighlight()
-                let liveText = livePieces.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-                if !liveText.isEmpty {
+                let liveText = liveCaption.displayText.trimmingCharacters(in: .whitespacesAndNewlines)
+                let piecesText = livePieces.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+                let alignText = liveText.isEmpty ? piecesText : liveText
+                if !streamStillOpen && !alignText.isEmpty {
                     startWordAlignment(
                         forLectureID: record.id,
-                        transcript: liveText,
+                        transcript: alignText,
                         audioURL: savedURL,
                         durationHint: record.durationSeconds,
                         localeHint: record.localeIdentifier,
@@ -3816,6 +3871,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             settingsWindowController?.focusSearchField()
             return
         }
+        flushDisplayedEdits()
         if !isSidebarOpen {
             setSpacesSidebarOpen(true, animated: false)
         }
@@ -3940,15 +3996,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         setSummaryInspectorOpen(!isSummaryOpen, animated: true)
     }
 
+    private func clampMainWindowToVisibleScreen() {
+        guard let window else { return }
+        let visibleFrame = (window.screen ?? NSScreen.main)?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
+        window.maxSize = NSSize(width: visibleFrame.width, height: visibleFrame.height)
+        var frame = window.frame
+        var changed = false
+        if frame.width > visibleFrame.width {
+            frame.size.width = visibleFrame.width
+            changed = true
+        }
+        if frame.height > visibleFrame.height {
+            frame.size.height = visibleFrame.height
+            changed = true
+        }
+        if frame.maxX > visibleFrame.maxX {
+            frame.origin.x = visibleFrame.maxX - frame.width
+            changed = true
+        }
+        if frame.minX < visibleFrame.minX {
+            frame.origin.x = visibleFrame.minX
+            changed = true
+        }
+        if frame.maxY > visibleFrame.maxY {
+            frame.origin.y = visibleFrame.maxY - frame.height
+            changed = true
+        }
+        if frame.minY < visibleFrame.minY {
+            frame.origin.y = visibleFrame.minY
+            changed = true
+        }
+        if changed {
+            window.setFrame(frame, display: true)
+        }
+    }
+
     private func setSummaryInspectorOpen(_ opening: Bool, animated: Bool) {
         guard opening != isSummaryOpen else { return }
+        if opening {
+            windowWidthBeforeSummaryOpen = window.frame.width
+            windowOriginBeforeSummaryOpen = window.frame.origin
+        }
         isSummaryOpen = opening
 
         let otherOpenWidth = (isSidebarOpen ? sidebarWidthConstraint.constant : 0) + occupiedTranscriptWidth
         let toggleSummaryWidth = opening ? currentSummaryWidth : summaryWidthConstraint.constant
         let visibleFrame = (window.screen ?? NSScreen.main)?.visibleFrame
             ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let nextFrame = WindowFrameHelper.clampedFrameForSideToggle(
+        var nextFrame = WindowFrameHelper.clampedFrameForSideToggle(
             currentFrame: window.frame,
             opening: opening,
             paneWidth: toggleSummaryWidth,
@@ -3957,6 +4053,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             visibleFrame: visibleFrame,
             anchorRightEdge: false
         )
+        if !opening, let previousWidth = windowWidthBeforeSummaryOpen {
+            nextFrame.size.width = min(previousWidth, visibleFrame.width)
+            if let previousOrigin = windowOriginBeforeSummaryOpen {
+                nextFrame.origin.x = previousOrigin.x
+            }
+            if nextFrame.maxX > visibleFrame.maxX {
+                nextFrame.origin.x = visibleFrame.maxX - nextFrame.width
+            }
+            if nextFrame.minX < visibleFrame.minX {
+                nextFrame.origin.x = visibleFrame.minX
+            }
+            windowWidthBeforeSummaryOpen = nil
+            windowOriginBeforeSummaryOpen = nil
+        }
         window.minSize = NSSize(
             width: MainWindowLayout.minWindowWidth(
                 sidebarOpen: isSidebarOpen,
@@ -3979,7 +4089,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             )
             : 0
         summaryInspectorButton.isActiveHighlight = opening
+        window.maxSize = NSSize(width: visibleFrame.width, height: visibleFrame.height)
         window.setFrame(nextFrame, display: true, animate: animated)
+        clampMainWindowToVisibleScreen()
+        windowDidResize(Notification(name: NSWindow.didResizeNotification, object: window))
     }
 
     @objc private func toggleEnginePopover() {
@@ -4312,6 +4425,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     }
 
     private func handleSidebarSearchChanged(_ query: String) {
+        flushDisplayedEdits()
         sidebarSearchQuery = query
         updateSidebar()
         refreshSearchBoard()
@@ -4949,12 +5063,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         if isViewingActiveRecording {
             liveTitle = title
         }
+        persistDraftLectureIfNeeded()
         guard let lectureID = selectedLectureID else { return }
         libraryStore.updateLectureTitle(id: lectureID, title: title)
         updateSidebar()
     }
 
+    @discardableResult
+    private func persistDraftLectureIfNeeded() -> String? {
+        if let selectedLectureID {
+            return selectedLectureID
+        }
+        if recorder != nil && isViewingActiveRecording {
+            return nil
+        }
+        let title = noteTitleField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let notes = notesView.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty || !notes.isEmpty else { return nil }
+
+        let now = Date()
+        let id = libraryStore.makeUniqueLectureStampID(now: now)
+        let record = LectureRecord(
+            id: id,
+            title: title,
+            spaceID: draftSpaceID,
+            createdAt: now,
+            updatedAt: now,
+            durationSeconds: 0,
+            audioFileName: nil,
+            notesFileName: nil,
+            transcriptFileName: nil,
+            summaryFileName: nil,
+            obsidianNotePath: nil,
+            localeIdentifier: selectedLocaleIdentifier(),
+            modelID: modelPopup?.selectedItem?.representedObject as? String,
+            templateID: nil
+        )
+        libraryStore.upsertLecture(record)
+        selectedLectureID = id
+        lectureSelection.replace(primaryID: id, selectedIDs: [id], anchorID: id)
+        updateSidebar()
+        return id
+    }
+
     private func flushDisplayedEdits() {
+        if let editor = noteTitleField.currentEditor() {
+            noteTitleField.stringValue = editor.string
+        }
         saveTitleIfNeeded()
         saveScratchpadNotesIfNeeded()
         if recorder != nil {
@@ -5062,14 +5217,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         notesSaveWorkItem = nil
 
         let trimmed = notesView.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        persistDraftLectureIfNeeded()
         let targetLectureID = selectedLectureID
         guard let url = currentNotesFileURL() else {
             hasSavedScratchpadNotes = false
             updateNotesSavedLabel()
             if isViewingActiveRecording {
                 liveHasSavedNotes = false
-                floatingPill?.setNotesSaved(false)
             }
+            floatingPill?.setNotesSaved(false)
             return nil
         }
         if trimmed.isEmpty {
@@ -5086,8 +5242,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             }
             if isViewingActiveRecording {
                 liveHasSavedNotes = false
-                floatingPill?.setNotesSaved(false)
             }
+            floatingPill?.setNotesSaved(false)
             return nil
         }
         do {
@@ -5102,8 +5258,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             }
             if isViewingActiveRecording {
                 liveHasSavedNotes = true
-                floatingPill?.setNotesSaved(true)
             }
+            floatingPill?.setNotesSaved(true)
             return url
         } catch {
             return FileManager.default.fileExists(atPath: url.path) ? url : nil
@@ -5902,16 +6058,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
 
     private func beginLiveTranscript() {
         liveSession += 1
+        removeLivePCMFile()
         liveAudioPath = nil
+        livePCMPath = nil
         liveConsumedSeconds = 0
         liveLastCheckedFileSize = 0
         livePieces = []
         liveTimedSegments = []
+        liveCaption = LiveCaptionAssembler()
+        liveUsesNativeStream = false
+        liveStreamFellBack = false
+        liveStreamDidStart = false
+        liveStreamFinishCompleted = false
+        liveStreamFinishSession = nil
+        liveStreamFinishFooter = nil
+        liveStreamFinishUpdateDrawer = nil
+        liveStreamModel = nil
         liveBusy = false
         liveChunkSeconds = settings.liveTranscriptChunkSeconds
         liveStartedAt = Date()
         liveTimer?.invalidate()
         liveTimer = nil
+        stopNativeLiveStream()
         guard settings.liveTranscriptEnabled else {
             liveRecording = false
             liveShowing = false
@@ -5923,12 +6091,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         liveShowing = true
         liveAwaitingModel = true
         setLiveTranscript(L10n.tr("transcript.placeholder.model_loading"), isLive: true)
-        appendLiveLog("--- live session \(liveSession) started, language \(selectedLocaleIdentifier())")
+        let localeID = selectedLocaleIdentifier()
+        appendLiveLog("--- live session \(liveSession) started, language \(localeID)")
+        let liveModel = ASRModelCatalog.shared.resolveEffectiveLiveModel(
+            for: localeID,
+            settings: settings,
+            appleSupportedLocales: appleSupportedLocales
+        )
+        if liveModel.isNativeStreaming {
+            liveUsesNativeStream = true
+            liveStreamModel = liveModel
+            liveStreamLocaleID = localeID
+            liveStreamAppleLocale = ASRModelCatalog.shared.language(id: localeID)?.appleLocale ?? localeID
+            appendLiveLog("native stream armed model=\(liveModel.id) runtime=\(liveModel.runtime)")
+            return
+        }
+        startLiveChunkTimer()
+    }
+
+    private func startLiveChunkTimer() {
+        liveTimer?.invalidate()
+        liveAwaitingModel = true
+        setLiveTranscript(L10n.tr("transcript.placeholder.model_loading"), isLive: true)
         let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
             self?.pollLiveTranscript(final: false)
         }
         RunLoop.main.add(timer, forMode: .common)
         liveTimer = timer
+    }
+
+    private func markLiveModelReadyIfNeeded() {
+        guard liveAwaitingModel else { return }
+        liveAwaitingModel = false
+        startDisplayElapsedClockIfNeeded()
+        if recorder != nil && !isPaused {
+            setStatus(recordingCaptureStatus())
+        }
     }
 
     private func noteLiveAudioPath(from text: String) {
@@ -5980,9 +6178,318 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             .split(separator: "\n")
             .first { $0.hasPrefix("Saved recording: ") }
             .map(String.init) ?? ""
+        if liveUsesNativeStream && !liveStreamFellBack {
+            if !liveStreamDidStart {
+                appendLiveLog("native stream did not start; using chunk transcription for the saved recording")
+                liveUsesNativeStream = false
+                showLiveText(footer: savedLine, updateMainDrawer: updateMainDrawer)
+                pollLiveTranscript(final: true)
+                return
+            }
+            requestNativeStreamFinish(footer: savedLine, updateMainDrawer: updateMainDrawer)
+            return
+        }
         showLiveText(footer: savedLine, updateMainDrawer: updateMainDrawer)
         // Transcribe the remaining tail once the file is finalized.
         pollLiveTranscript(final: true)
+    }
+
+    private func noteLivePCMLine(_ line: String) {
+        guard livePCMPath == nil else { return }
+        let path = String(line.dropFirst("Live PCM: ".count)).trimmingCharacters(in: .whitespaces)
+        guard isSafeLivePCMPath(path) else {
+            appendLiveLog("ignored live PCM path outside recordings")
+            return
+        }
+        livePCMPath = path
+        if liveUsesNativeStream && !liveStreamFellBack {
+            startNativeLiveStreamIfNeeded()
+        } else {
+            // Chunked models never read this file. Unlink it while the recorder still holds it.
+            removeLivePCMFile()
+        }
+    }
+
+    private func isSafeLivePCMPath(_ path: String) -> Bool {
+        let url = URL(fileURLWithPath: path).standardizedFileURL
+        guard url.pathExtension.lowercased() == "pcm" else { return false }
+        let root = LectureNotesPaths.recordingsDirectoryURL.resolvingSymlinksInPath().standardizedFileURL.path
+        let file = url.resolvingSymlinksInPath().standardizedFileURL.path
+        let prefix = root.hasSuffix("/") ? root : root + "/"
+        return file.hasPrefix(prefix)
+    }
+
+    private func startNativeLiveStreamIfNeeded() {
+        guard liveUsesNativeStream, !liveStreamFellBack, !liveStreamDidStart else { return }
+        guard let path = livePCMPath, let model = liveStreamModel else { return }
+        let session = liveSession
+        switch model.runtime {
+        case "apple_speech":
+            let speech = AppleLiveSpeechSession()
+            liveSpeechSession = speech
+            liveStreamDidStart = true
+            markLiveModelReadyIfNeeded()
+            appendLiveLog("apple speech stream started locale=\(liveStreamAppleLocale)")
+            speech.start(pcmURL: URL(fileURLWithPath: path), localeIdentifier: liveStreamAppleLocale) { [weak self] event in
+                DispatchQueue.main.async {
+                    guard let self, session == self.liveSession else { return }
+                    self.handleNativeStreamEvent(event)
+                }
+            }
+        case "llama_realtime", "nemo_speech", "cloud_gemini_live":
+            startRealtimeStream(model: model, pcmPath: path, session: session)
+        default:
+            fallbackLiveStreamToChunks(reason: "runtime \(model.runtime) has no native stream")
+        }
+    }
+
+    private func startRealtimeStream(model: ASRModelSpec, pcmPath: String, session: Int) {
+        guard FileManager.default.isExecutableFile(atPath: asrDispatcherPath) else {
+            fallbackLiveStreamToChunks(reason: "asr-transcribe is missing")
+            return
+        }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: asrDispatcherPath)
+        process.arguments = ["--stream-pcm", pcmPath, "--model", model.id, "--locale", liveStreamLocaleID]
+        process.environment = sanitizedChildEnvironment(overrides: cloudEnvironment(for: model))
+        let input = Pipe()
+        let output = Pipe()
+        let errors = Pipe()
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = errors
+        errors.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            if data.isEmpty {
+                handle.readabilityHandler = nil
+                return
+            }
+            guard let text = String(data: data, encoding: .utf8) else { return }
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            DispatchQueue.main.async {
+                self?.appendLiveLog("realtime stderr: \(trimmed.prefix(500))")
+            }
+        }
+        output.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            if data.isEmpty {
+                handle.readabilityHandler = nil
+                return
+            }
+            guard let text = String(data: data, encoding: .utf8) else { return }
+            DispatchQueue.main.async {
+                guard let self, session == self.liveSession else { return }
+                self.consumeRealtimeStreamText(text)
+            }
+        }
+        process.terminationHandler = { [weak self] proc in
+            DispatchQueue.main.async {
+                guard let self, session == self.liveSession else { return }
+                guard self.liveRealtimeProcess === proc else { return }
+                self.liveRealtimeProcess = nil
+                self.liveRealtimeInput = nil
+                if self.liveStreamFellBack { return }
+                let hasCaption = !self.liveCaption.segments.isEmpty || !self.liveCaption.partial.isEmpty
+                if !hasCaption && (proc.terminationStatus != 0 || self.liveRecording) {
+                    self.fallbackLiveStreamToChunks(reason: "realtime stream exited \(proc.terminationStatus)")
+                    return
+                }
+                if !self.liveRecording {
+                    self.completeNativeStreamFinish()
+                }
+            }
+        }
+        do {
+            try process.run()
+        } catch {
+            fallbackLiveStreamToChunks(reason: error.localizedDescription)
+            return
+        }
+        liveRealtimeProcess = process
+        liveRealtimeInput = input
+        liveStreamDidStart = true
+        markLiveModelReadyIfNeeded()
+        appendLiveLog("realtime stream started model=\(model.id)")
+    }
+
+    private func consumeRealtimeStreamText(_ text: String) {
+        liveRealtimeLineBuffer += text
+        while let newlineIndex = liveRealtimeLineBuffer.firstIndex(of: "\n") {
+            var line = String(liveRealtimeLineBuffer[..<newlineIndex])
+            liveRealtimeLineBuffer.removeSubrange(...newlineIndex)
+            if line.hasSuffix("\r") { line.removeLast() }
+            line = line.trimmingCharacters(in: .whitespaces)
+            guard !line.isEmpty, line.hasPrefix("{") else { continue }
+            handleRealtimeStreamLine(line)
+        }
+    }
+
+    private func handleRealtimeStreamLine(_ line: String) {
+        guard let data = line.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let type = obj["type"] as? String else {
+            return
+        }
+        switch type {
+        case "partial":
+            liveCaption.appendPartial(obj["text"] as? String ?? "")
+            publishLiveCaption()
+        case "partial_replace":
+            liveCaption.replacePartial(obj["text"] as? String ?? "")
+            publishLiveCaption()
+        case "final":
+            let start = (obj["start"] as? NSNumber)?.doubleValue ?? 0
+            let end = (obj["end"] as? NSNumber)?.doubleValue ?? start
+            liveCaption.commitFinal(start: start, end: end, text: obj["text"] as? String ?? "")
+            publishLiveCaption()
+        case "error":
+            let message = obj["message"] as? String ?? "realtime stream error"
+            let hasCaption = !liveCaption.segments.isEmpty || !liveCaption.partial.isEmpty
+            if !hasCaption {
+                fallbackLiveStreamToChunks(reason: message)
+            } else {
+                appendLiveLog("realtime stream error: \(message)")
+                if !liveRecording {
+                    completeNativeStreamFinish()
+                }
+            }
+        default:
+            break
+        }
+    }
+
+    private func handleNativeStreamEvent(_ event: LiveCaptionStreamEvent) {
+        switch event {
+        case .partialReplace, .partialAppend, .finalSegment:
+            liveCaption.apply(event)
+            publishLiveCaption()
+        case .failed(let message):
+            let hasCaption = !liveCaption.segments.isEmpty || !liveCaption.partial.isEmpty
+            if !hasCaption {
+                fallbackLiveStreamToChunks(reason: message)
+            } else {
+                appendLiveLog("apple speech stream error: \(message)")
+                if !liveRecording {
+                    completeNativeStreamFinish()
+                }
+            }
+        case .finished:
+            if !liveRecording {
+                completeNativeStreamFinish()
+            }
+        }
+    }
+
+    private func requestNativeStreamFinish(footer: String, updateMainDrawer: Bool) {
+        let session = liveSession
+        liveStreamFinishSession = session
+        liveStreamFinishFooter = footer
+        liveStreamFinishUpdateDrawer = updateMainDrawer
+        liveSpeechSession?.requestStop()
+        if let handle = liveRealtimeInput?.fileHandleForWriting {
+            try? handle.write(contentsOf: Data("stop\n".utf8))
+            try? handle.close()
+        }
+        if liveSpeechSession == nil && liveRealtimeProcess == nil {
+            completeNativeStreamFinish()
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 45) { [weak self] in
+            guard let self, session == self.liveSession else { return }
+            self.completeNativeStreamFinish()
+        }
+    }
+
+    private func completeNativeStreamFinish() {
+        if let liveStreamFinishSession, liveStreamFinishSession != liveSession { return }
+        guard liveUsesNativeStream, !liveStreamFellBack, !liveStreamFinishCompleted else { return }
+        liveStreamFinishCompleted = true
+        let footer = liveStreamFinishFooter
+        let updateDrawer = liveStreamFinishUpdateDrawer
+        publishLiveCaption(footer: footer, updateMainDrawer: updateDrawer)
+        if updateDrawer == true,
+           let path = liveAudioPath,
+           !path.isEmpty,
+           let lectureID = activeRecordingID {
+            let text = liveCaption.displayText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty {
+                let audioURL = URL(fileURLWithPath: path)
+                startWordAlignment(
+                    forLectureID: lectureID,
+                    transcript: text,
+                    audioURL: audioURL,
+                    durationHint: currentElapsedSeconds(),
+                    localeHint: liveStreamLocaleID,
+                    cacheURL: TranscriptWordAligner.liveWordsSidecarURL(forAudioURL: audioURL)
+                )
+            }
+        }
+        removeLivePCMFile()
+    }
+
+    private func publishLiveCaption(footer: String? = nil, updateMainDrawer: Bool? = nil) {
+        livePieces = liveCaption.segments.map(\.text)
+        liveTimedSegments = liveCaption.segments
+        if let path = liveAudioPath, !path.isEmpty {
+            let audioURL = URL(fileURLWithPath: path)
+            TranscriptPlaybackSync.saveSegments(
+                liveTimedSegments,
+                to: TranscriptPlaybackSync.liveSegmentsSidecarURL(forAudioURL: audioURL)
+            )
+            if isViewingJustRecordedOrActive(audioPath: path) {
+                transcriptDrawerView.setTimedSegments(liveTimedSegments.isEmpty ? nil : liveTimedSegments)
+            }
+        }
+        var text = liveCaption.displayText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty {
+            text = liveRecording ? "Live transcript: listening…" : "Live transcript: (no speech recognized)"
+        }
+        if let footer, !footer.isEmpty {
+            text += "\n\n" + footer
+        }
+        setLiveTranscript(text, isLive: liveRecording, updateMainDrawer: updateMainDrawer)
+    }
+
+    private func fallbackLiveStreamToChunks(reason: String) {
+        guard liveUsesNativeStream, !liveStreamFellBack else { return }
+        let hasCaption = !liveCaption.segments.isEmpty || !liveCaption.partial.isEmpty
+        if hasCaption {
+            appendLiveLog("native stream error after captions started: \(reason)")
+            return
+        }
+        liveStreamFellBack = true
+        liveUsesNativeStream = false
+        appendLiveLog("native stream failed, falling back to chunks: \(reason)")
+        liveSpeechSession?.requestStop()
+        liveSpeechSession = nil
+        let process = liveRealtimeProcess
+        liveRealtimeProcess = nil
+        liveRealtimeInput = nil
+        if let process, process.isRunning {
+            process.terminate()
+        }
+        removeLivePCMFile()
+        if liveTimer == nil {
+            startLiveChunkTimer()
+        }
+        pollLiveTranscript(final: !liveRecording)
+    }
+
+    private func stopNativeLiveStream() {
+        liveSpeechSession?.requestStop()
+        liveSpeechSession = nil
+        if let process = liveRealtimeProcess, process.isRunning {
+            process.terminate()
+        }
+        liveRealtimeProcess = nil
+        liveRealtimeInput = nil
+        liveRealtimeLineBuffer = ""
+    }
+
+    private func removeLivePCMFile() {
+        guard let path = livePCMPath, isSafeLivePCMPath(path) else { return }
+        try? FileManager.default.removeItem(atPath: path)
     }
 
     private func pollLiveTranscript(final: Bool) {
@@ -6034,13 +6541,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                             self.transcriptDrawerView.setTimedSegments(self.liveTimedSegments)
                         }
                     }
-                    if self.liveAwaitingModel {
-                        self.liveAwaitingModel = false
-                        self.startDisplayElapsedClockIfNeeded()
-                        if self.recorder != nil && !self.isPaused {
-                            self.setStatus(self.recordingCaptureStatus())
-                        }
-                    }
+                    self.markLiveModelReadyIfNeeded()
                     if !outcome.pieces.isEmpty {
                         self.showLiveText(footer: nil)
                     }

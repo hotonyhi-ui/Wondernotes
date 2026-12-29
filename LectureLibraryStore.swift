@@ -222,7 +222,7 @@ final class LectureLibraryStore {
                 pruneMissingFilePointers(for: &record)
             }
 
-            if hasAnyExistingLocalFile(record) {
+            if hasAnyExistingLocalFile(record) || Self.hasPersistedDraftContent(record) {
                 if record.durationSeconds <= 0,
                    let audioFileName = record.audioFileName,
                    let audioURL = url(forFileName: audioFileName),
@@ -348,6 +348,18 @@ final class LectureLibraryStore {
 
     func lecture(id: String) -> LectureRecord? {
         lectures.first { $0.id == id }
+    }
+
+    func makeUniqueLectureStampID(now: Date = Date()) -> String {
+        let base = Self.stampFormatter.string(from: now)
+        if lecture(id: base) == nil {
+            return base
+        }
+        var suffix = 2
+        while lecture(id: "\(base)-\(suffix)") != nil {
+            suffix += 1
+        }
+        return "\(base)-\(suffix)"
     }
 
     func upsertLecture(_ record: LectureRecord) {
@@ -713,6 +725,10 @@ final class LectureLibraryStore {
             || localFileExists(record.notesFileName)
             || localFileExists(record.transcriptFileName)
             || localFileExists(record.summaryFileName)
+    }
+
+    private static func hasPersistedDraftContent(_ record: LectureRecord) -> Bool {
+        !record.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private func newestFile(in files: [DiscoveredFile]) -> DiscoveredFile? {

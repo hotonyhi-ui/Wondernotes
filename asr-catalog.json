@@ -215,23 +215,23 @@
         {
           "filename": "granite-speech-5.0-2b-Q8_0.gguf",
           "role": "model",
-          "url": null,
-          "sizeBytes": 1955000000,
-          "sha256": null
+          "url": "https://huggingface.co/ibm-granite/granite-speech-5.0-2b-GGUF/resolve/main/granite-speech-5.0-2b-Q8_0.gguf",
+          "sizeBytes": 1956155104,
+          "sha256": "4972786fa455b71ee1f020e8ae1b147ca6cd2b1e5b0818048011d7f1da242790"
         },
         {
           "filename": "mmproj-model-f16.gguf",
           "role": "mmproj",
-          "url": null,
-          "sizeBytes": 1158000000,
-          "sha256": null
+          "url": "https://huggingface.co/ibm-granite/granite-speech-5.0-2b-GGUF/resolve/main/mmproj-model-f16.gguf",
+          "sizeBytes": 1159354752,
+          "sha256": "c0d108e1a3cf345b22c411245fc2762319f1c6b6e56bb15bdffe748c9342ca7d"
         }
       ],
       "supportedLanguages": ["en_US"],
       "fastLiveEligible": false,
-      "diskSizeBytes": 3113000000,
-      "downloadable": false,
-      "summary": "High-accuracy local English model via llama-server (pre-installed)."
+      "diskSizeBytes": 3115509856,
+      "downloadable": true,
+      "summary": "High-accuracy local English model via llama-server."
     },
     {
       "id": "qwen3-asr-1.7b-yue-hk",
@@ -250,23 +250,23 @@
         {
           "filename": "Qwen3-ASR-1.7B-Cantonese-HK.Q6_K_H.gguf",
           "role": "model",
-          "url": null,
-          "sizeBytes": 1480000000,
-          "sha256": null
+          "url": "https://huggingface.co/koelony/Qwen3-ASR-1.7B-Cantonese-HK-GGUF/resolve/main/Qwen3-ASR-1.7B-Cantonese-HK.Q6_K_H.gguf",
+          "sizeBytes": 1507332032,
+          "sha256": "efb725897337513064008e52b9c3fe75aaaafa7c05967c462b28fe2c5b93318e"
         },
         {
           "filename": "Qwen3-ASR-1.7B-Cantonese-HK.mmproj-Q8_0.gguf",
           "role": "mmproj",
-          "url": null,
-          "sizeBytes": 355000000,
-          "sha256": null
+          "url": "https://huggingface.co/koelony/Qwen3-ASR-1.7B-Cantonese-HK-GGUF/resolve/main/Qwen3-ASR-1.7B-Cantonese-HK.mmproj-Q8_0.gguf",
+          "sizeBytes": 355709216,
+          "sha256": "41335001caef035a1fd426a5409b4825a5804b0908937cf73e64d1b2a30745b5"
         }
       ],
       "supportedLanguages": ["yue_HK"],
       "fastLiveEligible": false,
-      "diskSizeBytes": 1835000000,
-      "downloadable": false,
-      "summary": "Local Hong Kong Cantonese & mixed English+yue model (pre-installed)."
+      "diskSizeBytes": 1863041248,
+      "downloadable": true,
+      "summary": "Local Hong Kong Cantonese & mixed English+yue model."
     },
     {
       "id": "qwen3-asr-1.7b",
@@ -388,6 +388,78 @@
       "diskSizeBytes": 3615000032,
       "downloadable": true,
       "summary": "Mistral 13-language realtime ASR via llama-server /v1/realtime (~3.6 GB)."
+    },
+    {
+      "id": "nemotron-speech-streaming-en-0.6b",
+      "name": "Nemotron Speech Streaming 0.6B",
+      "shortName": "Nemotron EN",
+      "kind": "local",
+      "runtime": "nemo_speech",
+      "provider": null,
+      "apiModel": null,
+      "serverKey": "nemotron-speech-streaming-en-0.6b",
+      "port": 8187,
+      "modelDir": "nemotron-speech-streaming-en-0.6b",
+      "promptStyle": null,
+      "chunkSeconds": null,
+      "files": [
+        {
+          "filename": "nemotron-speech-streaming-en-0.6b.q8_0.gguf",
+          "role": "model",
+          "url": "https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b/resolve/main/nemotron-speech-streaming-en-0.6b.q8_0.gguf",
+          "sizeBytes": 699872960,
+          "sha256": "d9a01898d2a611c8764e23a1c2f45e70bbd5a425dc4de93692ac951dd603812d"
+        }
+      ],
+      "supportedLanguages": ["en_US"],
+      "fastLiveEligible": true,
+      "diskSizeBytes": 699872960,
+      "downloadable": true,
+      "summary": "English cache-aware streaming ASR via NeMo-Speech.cpp (~0.7 GB)."
+    },
+    {
+      "id": "nemotron-3.5-asr-streaming-0.6b",
+      "name": "Nemotron 3.5 ASR Streaming 0.6B",
+      "shortName": "Nemotron 3.5",
+      "kind": "local",
+      "runtime": "nemo_speech",
+      "provider": null,
+      "apiModel": null,
+      "serverKey": "nemotron-3.5-asr-streaming-0.6b",
+      "port": 8188,
+      "modelDir": "nemotron-3.5-asr-streaming-0.6b",
+      "promptStyle": null,
+      "chunkSeconds": null,
+      "files": [
+        {
+          "filename": "nemotron-3.5-asr-streaming-0.6b.q8_0.gguf",
+          "role": "model",
+          "url": "https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b/resolve/main/nemotron-3.5-asr-streaming-0.6b.q8_0.gguf",
+          "sizeBytes": 742090464,
+          "sha256": "3fc991d3badad7277c11030a7519832cddaf2057aafed6d4b25147e953a070b1"
+        }
+      ],
+      "supportedLanguages": [
+        "en_US",
+        "zh_TW",
+        "zh_CN",
+        "ja_JP",
+        "ko_KR",
+        "fr_FR",
+        "de_DE",
+        "es_ES",
+        "it_IT",
+        "pt_PT",
+        "nl_NL",
+        "ru_RU",
+        "ar_SA",
+        "hi_IN",
+        "auto"
+      ],
+      "fastLiveEligible": true,
+      "diskSizeBytes": 742090464,
+      "downloadable": true,
+      "summary": "Multilingual cache-aware streaming ASR via NeMo-Speech.cpp (~0.7 GB)."
     },
     {
       "id": "cohere-transcribe-2.0",
@@ -654,6 +726,26 @@
       "diskSizeBytes": 0,
       "downloadable": false,
       "summary": "Google Gemini high-accuracy multimodal audio transcription (BYOK)."
+    },
+    {
+      "id": "gemini-transcribe-live-1",
+      "name": "Gemini Live Transcribe 1",
+      "shortName": "Gemini Live",
+      "kind": "cloud",
+      "runtime": "cloud_gemini_live",
+      "provider": "gemini",
+      "apiModel": "gemini-transcribe-live-1",
+      "serverKey": null,
+      "port": null,
+      "modelDir": null,
+      "promptStyle": null,
+      "chunkSeconds": null,
+      "files": [],
+      "supportedLanguages": ["*"],
+      "fastLiveEligible": false,
+      "diskSizeBytes": 0,
+      "downloadable": false,
+      "summary": "Google Gemini Live Transcribe 1 streaming speech-to-text over the Live API (BYOK). Sessions last up to 10 minutes and do not return word-level timestamps."
     },
     {
       "id": "cohere-api-transcribe-2.0",
