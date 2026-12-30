@@ -45,6 +45,26 @@ struct TranscriptEngineHeaderTests {
         expect(drawer.confirmRetranscribeButton.toolTip == "Transcribe", "confirm Retranscribe hover label is Transcribe")
         expect(drawer.cancelRetranscribeToolTip == "Cancel", "cancel Retranscribe hover label is Cancel")
 
+        // Header height and copyButton containment on the very first layout pass across mode transitions
+        expect(abs(drawer.headerFrameForTesting.height - 68) <= 0.5,
+               "initial 392pt header height is 68pt on first layout pass (got \(drawer.headerFrameForTesting.height))")
+        expect(drawer.copyButtonFrameInDrawerForTesting.maxY <= drawer.bounds.height + 2.5,
+               "initial 392pt copy button stays inside drawer bounds (maxY=\(drawer.copyButtonFrameInDrawerForTesting.maxY), h=\(drawer.bounds.height))")
+
+        window.setContentSize(NSSize(width: 932, height: 480))
+        window.layoutIfNeeded()
+        expect(abs(drawer.headerFrameForTesting.height - 40) <= 0.5,
+               "wide 932pt header height is 40pt on first layout pass (got \(drawer.headerFrameForTesting.height))")
+        expect(drawer.copyButtonFrameInDrawerForTesting.maxY <= drawer.bounds.height + 2.5,
+               "wide 932pt copy button stays inside drawer bounds (maxY=\(drawer.copyButtonFrameInDrawerForTesting.maxY), h=\(drawer.bounds.height))")
+
+        window.setContentSize(NSSize(width: 392, height: 480))
+        window.layoutIfNeeded()
+        expect(abs(drawer.headerFrameForTesting.height - 68) <= 0.5,
+               "transitioning 932pt -> 392pt sets header height to 68pt on first layout pass (got \(drawer.headerFrameForTesting.height))")
+        expect(drawer.copyButtonFrameInDrawerForTesting.maxY <= drawer.bounds.height + 2.5,
+               "transitioning 932pt -> 392pt keeps copy button inside drawer bounds (maxY=\(drawer.copyButtonFrameInDrawerForTesting.maxY), h=\(drawer.bounds.height))")
+
         drawer.setEngineHeader(state: .choose, languageName: "English", modelName: "Cohere 2.0")
         window.layoutIfNeeded()
         expect(!languagePopup.isHidden, "pre-transcribe header shows the language picker")
@@ -127,6 +147,13 @@ struct TranscriptEngineHeaderTests {
             let confirmRect = minDrawer.confirmRetranscribeButton.convert(minDrawer.confirmRetranscribeButton.bounds, to: minDrawer)
             expect(confirmRect.maxX <= minDrawer.bounds.width - 9.5,
                    "[\(locale)] confirmRetranscribeButton stays inside 220pt drawer (maxX=\(confirmRect.maxX))")
+            expect(abs(minDrawer.headerFrameForTesting.height - 94) <= 0.5 || abs(minDrawer.headerFrameForTesting.height - 68) <= 0.5,
+                   "[\(locale)] retranscribe header height is 68pt or 94pt (got \(minDrawer.headerFrameForTesting.height))")
+            let expectedMinHeaderH: CGFloat = minDrawer.usesWrappedRetranscribeActionsForTesting ? 94 : 68
+            expect(abs(minDrawer.headerFrameForTesting.height - expectedMinHeaderH) <= 0.5,
+                   "[\(locale)] retranscribe header height matches wrap state \(expectedMinHeaderH)pt on first layout pass (got \(minDrawer.headerFrameForTesting.height))")
+            expect(minDrawer.copyButtonFrameInDrawerForTesting.maxY <= minDrawer.bounds.height + 2.5,
+                   "[\(locale)] wrapped retranscribe copy button stays inside 220pt drawer (maxY=\(minDrawer.copyButtonFrameInDrawerForTesting.maxY), h=\(minDrawer.bounds.height))")
         }
 
         if failed > 0 {

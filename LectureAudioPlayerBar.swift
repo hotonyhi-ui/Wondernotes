@@ -92,6 +92,9 @@ final class LectureAudioPlayerBar: NSView {
     private(set) var durationSeconds: TimeInterval = 0
     private(set) var currentTimeSeconds: TimeInterval = 0
 
+    var hasActivePlayer: Bool { player != nil }
+
+    private var currentAsset: AVURLAsset?
     private var player: AVPlayer?
     private var timeObserverToken: Any?
     private var endObserver: NSObjectProtocol?
@@ -158,12 +161,15 @@ final class LectureAudioPlayerBar: NSView {
         }
 
         let normalizedHint = durationHint.isFinite ? max(0, durationHint) : 0
-        if currentAudioURL == audioURL, let item = player?.currentItem, item.status != .failed {
-            if durationSeconds <= 0 && normalizedHint > 0 {
-                durationSeconds = normalizedHint
-                updateTimelineUI()
+        if currentAudioURL == audioURL {
+            let hasReusableState = player == nil || (player?.currentItem != nil && player?.currentItem?.status != .failed)
+            if hasReusableState {
+                if durationSeconds <= 0 && normalizedHint > 0 {
+                    durationSeconds = normalizedHint
+                    updateTimelineUI()
+                }
+                return
             }
-            return
         }
 
         teardownPlayer()
@@ -172,13 +178,10 @@ final class LectureAudioPlayerBar: NSView {
         currentTimeSeconds = 0
         durationSeconds = normalizedHint
 
+        // Defer AVPlayer creation until playback starts so idle lectures do not hold an unused AudioQueue.
         let asset = AVURLAsset(url: audioURL)
-        let item = AVPlayerItem(asset: asset)
-        let newPlayer = AVPlayer(playerItem: item)
-        newPlayer.actionAtItemEnd = .pause
-        player = newPlayer
+        currentAsset = asset
 
-        attachObservers(to: newPlayer, item: item)
         updateControlsEnabled()
         updatePlayPauseAppearance()
         updateTimelineUI()
@@ -211,20 +214,31 @@ final class LectureAudioPlayerBar: NSView {
     }
 
     func seek(to seconds: TimeInterval, autoPlay: Bool = true) {
-        guard currentAudioURL != nil, let player = player else { return }
-
-        seekGeneration += 1
-        let loadGen = loadGeneration
-        let seekGen = seekGeneration
-        isSeeking = true
+        guard currentAudioURL != nil else { return }
 
         let targetSeconds = clampedSeekTarget(seconds)
         currentTimeSeconds = targetSeconds
         updateTimelineUI()
         notifyPlaybackProgress()
 
+        let activePlayer: AVPlayer?
+        if let existing = player, existing.currentItem != nil && existing.currentItem?.status != .failed {
+            activePlayer = existing
+        } else if autoPlay && !isPlaybackDisabled {
+            activePlayer = ensurePlayer()
+        } else {
+            activePlayer = nil
+        }
+
+        guard let activePlayer else { return }
+
+        seekGeneration += 1
+        let loadGen = loadGeneration
+        let seekGen = seekGeneration
+        isSeeking = true
+
         let cmTime = CMTime(seconds: targetSeconds, preferredTimescale: 600)
-        player.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
+        activePlayer.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
             Task { @MainActor [weak self] in
                 guard let self = self,
                       self.loadGeneration == loadGen,
@@ -238,20 +252,20 @@ final class LectureAudioPlayerBar: NSView {
     }
 
     func togglePlayPause() {
-        guard !isPlaybackDisabled, currentAudioURL != nil, player != nil else { return }
+        guard !isPlaybackDisabled, currentAudioURL != nil else { return }
         if isPlaying {
             pause()
+        } else if durationSeconds > 0 && currentTimeSeconds >= durationSeconds - 0.15 {
+            seek(to: 0, autoPlay: true)
+        } else if player == nil && currentTimeSeconds > 0 {
+            seek(to: currentTimeSeconds, autoPlay: true)
         } else {
-            if durationSeconds > 0 && currentTimeSeconds >= durationSeconds - 0.15 {
-                seek(to: 0, autoPlay: true)
-            } else {
-                startPlayback()
-            }
+            startPlayback()
         }
     }
 
     func skip(by deltaSeconds: TimeInterval) {
-        guard currentAudioURL != nil, player != nil else { return }
+        guard currentAudioURL != nil else { return }
         let wasPlaying = isPlaying
         seek(to: currentTimeSeconds + deltaSeconds, autoPlay: wasPlaying)
     }
@@ -552,9 +566,28 @@ final class LectureAudioPlayerBar: NSView {
 
     // MARK: - Player Lifecycle
 
+    @discardableResult
+    private func ensurePlayer() -> AVPlayer? {
+        if let existing = player {
+            if existing.currentItem != nil && existing.currentItem?.status != .failed {
+                return existing
+            }
+            releasePlayer()
+        }
+        guard let audioURL = currentAudioURL else { return nil }
+        let asset = currentAsset ?? AVURLAsset(url: audioURL)
+        currentAsset = asset
+        let item = AVPlayerItem(asset: asset)
+        let newPlayer = AVPlayer(playerItem: item)
+        newPlayer.actionAtItemEnd = .pause
+        player = newPlayer
+        attachObservers(to: newPlayer, item: item)
+        return newPlayer
+    }
+
     private func startPlayback() {
-        guard let player = player,
-              !isPlaybackDisabled,
+        guard !isPlaybackDisabled,
+              let player = ensurePlayer(),
               player.currentItem?.status != .failed else { return }
         player.playImmediately(atRate: playbackRate)
         isPlaying = true
@@ -606,13 +639,7 @@ final class LectureAudioPlayerBar: NSView {
         }
     }
 
-    private func teardownPlayer() {
-        durationLoadTask?.cancel()
-        durationLoadTask = nil
-        loadGeneration += 1
-        seekGeneration += 1
-        isSeeking = false
-
+    private func releasePlayer() {
         if let token = timeObserverToken, let player = player {
             player.removeTimeObserver(token)
         }
@@ -629,6 +656,16 @@ final class LectureAudioPlayerBar: NSView {
         player?.pause()
         player?.replaceCurrentItem(with: nil)
         player = nil
+    }
+
+    private func teardownPlayer() {
+        durationLoadTask?.cancel()
+        durationLoadTask = nil
+        currentAsset = nil
+        loadGeneration += 1
+        seekGeneration += 1
+        isSeeking = false
+        releasePlayer()
     }
 
     // MARK: - UI Sync

@@ -609,8 +609,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private static let summaryWidthDefaultsKey = "mainSummaryInspectorWidth"
     private static let paneModeDefaultsKey = "mainWindowPaneMode"
 
-    private let libraryStore = LectureLibraryStore()
-    private var selectedLectureID: String?
+    let libraryStore = LectureLibraryStore()
+    var selectedLectureID: String?
     private var lectureSelection = LectureSidebarSelection()
     private var preservingSidebarMultiSelection = false
     private var draftSpaceID: String?
@@ -690,7 +690,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private var summaryView: NSTextView!
     private var summaryEmptyLabel: NSTextField!
 
-    private var bottomPillView: AdaptiveBottomPillView!
+    var bottomPillView: AdaptiveBottomPillView!
     private var enginePopoverController: EngineSettingsPopoverController!
     private var enginePopover: NSPopover!
     private var settingsWindowController: SettingsWindowController?
@@ -723,19 +723,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     // Active recording session state (isolated when browsing past lectures mid-recording).
     private var activeRecordingID: String?
     private var activeRecordingURL: URL?
-    private var activePipelineLectureID: String?
+    var activePipelineLectureID: String?
     private var userNavigatedAwayFromPendingRecording = false
     private var liveSpaceID: String?
     private var liveTitle: String = ""
     private var liveNotesBuffer: String = ""
     private var liveHasSavedNotes = false
-    private var liveTranscriptText: String = L10n.tr("transcript.placeholder.idle")
+    private(set) var liveTranscriptText: String = L10n.tr("transcript.placeholder.idle")
 
     var lastSavedNotePath: String?
     private var lastSummaryMarkdown: String = ""
     private var lastTranscriptText: String = L10n.tr("transcript.placeholder.idle")
-    private var currentStatusText: String = L10n.tr("status.ready")
-    private var currentElapsedText: String = "00:00"
+    private(set) var currentStatusText: String = L10n.tr("status.ready")
+    private(set) var currentElapsedText: String = "00:00"
     private var canPauseRecording: Bool = false
     private var canStopRecording: Bool = false
     private var isStoppingRecording = false
@@ -745,14 +745,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private var elapsedTimer: Timer?
     private var recordingStartedAt: Date?
     // Pause / resume. Elapsed time counts only while not paused.
-    private var isPaused = false
+    var isPaused = false
     private var elapsedAccumulated: TimeInterval = 0
     private var elapsedSegmentStart: Date?
     // Visible clock stays at 00:00 until the speech model is ready.
-    private var displayElapsedAccumulated: TimeInterval = 0
-    private var displayElapsedSegmentStart: Date?
+    private(set) var displayElapsedAccumulated: TimeInterval = 0
+    private(set) var displayElapsedSegmentStart: Date?
 
-    private var recorder: Process?
+    var recorder: Process?
     var recorderInput: Pipe?
     private var recorderOutput = ""
     private var recorderLineBuffer = ""
@@ -777,7 +777,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private var wordAlignmentGeneration: Int = 0
     private var liveBusy = false
     var liveRecording = false
-    private var liveShowing = false
+    var liveShowing = false
     var liveAwaitingModel = false
     private var liveStartedAt: Date?
     private var liveChunkSeconds = 6.0
@@ -796,10 +796,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private var liveSpeechSession: AppleLiveSpeechSession?
     private var liveRealtimeProcess: Process?
     private var liveRealtimeInput: Pipe?
+    private var liveWarmupProcess: Process?
     private var liveRealtimeLineBuffer = ""
     private var liveLogPath: String { LectureNotesPaths.liveLogURL.path }
-    private var recordingURL: URL?
-    private var busy = false
+    var recordingURL: URL?
+    var busy = false
 
     private var recorderPath: String { LectureNotesPaths.helperPath("lecture-recorder") }
     private var asrDispatcherPath: String { LectureNotesPaths.helperPath("asr-transcribe") }
@@ -2633,6 +2634,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         liveTimer = nil
         liveRecording = false
         liveAwaitingModel = false
+        stopLiveWarmupProcess()
         stopNativeLiveStream()
         removeLivePCMFile()
     }
@@ -4461,6 +4463,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         return selectedLectureID == nil && !userNavigatedAwayFromPendingRecording
     }
 
+    private var isViewingActivePipeline: Bool {
+        guard busy else { return false }
+        guard let activePipelineLectureID else { return true }
+        if let selectedLectureID {
+            return selectedLectureID == activePipelineLectureID
+        }
+        if let recordingURL {
+            return RecordingsStorageHelper.stem(for: recordingURL) == activePipelineLectureID
+        }
+        return false
+    }
+
     private func currentDisplayedLecture() -> LectureRecord? {
         guard let selectedLectureID else { return nil }
         return libraryStore.lecture(id: selectedLectureID)
@@ -4662,7 +4676,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         searchMatchBadge.stringValue = ""
     }
 
-    @objc private func newLectureAction() {
+    @objc func newLectureAction() {
         flushDisplayedEdits()
         if recorder != nil && activeRecordingID == nil {
             userNavigatedAwayFromPendingRecording = true
@@ -4695,6 +4709,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         clearSearchMatchHighlights()
         hideAudioPlayerBar()
         refreshSpacePopup()
+        restoreSelectedTemplateInPopup()
+        templatePopup?.invalidateIntrinsicContentSize()
+        bottomPillView?.updateTemplates(templates, selectedID: currentSelectedTemplateID())
 
         cancelWordAlignment()
         transcriptDrawerView.setTimedSegments(nil)
@@ -4770,7 +4787,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         preservingSidebarMultiSelection = false
     }
 
-    private func selectLecture(id: String) {
+    func selectLecture(id: String) {
         if !preservingSidebarMultiSelection {
             lectureSelection.replace(primaryID: id, selectedIDs: [id], anchorID: id)
         }
@@ -4910,6 +4927,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             templatePopup.selectItem(at: idx)
             templatePopup.invalidateIntrinsicContentSize()
             bottomPillView?.updateTemplates(templates, selectedID: templateID)
+        } else {
+            restoreSelectedTemplateInPopup()
+            templatePopup.invalidateIntrinsicContentSize()
+            bottomPillView?.updateTemplates(templates, selectedID: currentSelectedTemplateID())
         }
     }
 
@@ -5571,12 +5592,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         liveAwaitingModel ? L10n.tr("status.model_loading") : "Recording Mac playback audio…"
     }
 
-    private func setStatus(_ text: String) {
+    func setStatus(_ text: String) {
         currentStatusText = text
         updateMenuBar()
     }
 
-    private func updateMenuBar() {
+    func updateMenuBar() {
         let statusText = currentStatusText
         let phase: MenuBarState.Phase
         if recorder != nil {
@@ -5612,44 +5633,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let canStop = recorder != nil && canStopRecording
         let canStart = recorder == nil && !busy
         let displayedLecture = currentDisplayedLecture()
-        let displayedHasAudio = displayedLecture.flatMap { libraryStore.url(forFileName: $0.audioFileName) }.map { FileManager.default.fileExists(atPath: $0.path) } ?? (recordingURL != nil)
+        let displayedHasAudio: Bool
+        if let displayedLecture {
+            displayedHasAudio = libraryStore.url(forFileName: displayedLecture.audioFileName)
+                .map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+        } else {
+            displayedHasAudio = recordingURL
+                .map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+        }
+        let displayedHasSummary: Bool
+        if let displayedLecture {
+            displayedHasSummary = displayedLecture.hasSummary
+                || (displayedLecture.obsidianNotePath.map { FileManager.default.fileExists(atPath: $0) } ?? false)
+        } else {
+            displayedHasSummary = lastSavedNotePath
+                .map { FileManager.default.fileExists(atPath: $0) } ?? false
+        }
         let canMakeNote = displayedHasAudio && !busy && recorder == nil
         let pillVisible = floatingPill?.isVisible ?? false
 
-        let pillPhase: MainWindowPillPhase
-        if recorder != nil && !isViewingActiveRecording {
-            // While browsing a past lecture mid-recording, show that lecture's state with live actions disabled.
-            if let displayedLecture, displayedLecture.hasSummary && displayedHasAudio {
-                pillPhase = .saved
-            } else if displayedHasAudio {
-                pillPhase = .readyToEnhance
-            } else {
-                pillPhase = .idle
-            }
-        } else {
-            switch phase {
-            case .idle:
-                if let displayedLecture, displayedLecture.hasSummary && displayedHasAudio {
-                    pillPhase = .saved
-                } else {
-                    pillPhase = displayedHasAudio ? .readyToEnhance : .idle
-                }
-            case .recording:
-                pillPhase = .recording
-            case .paused:
-                pillPhase = .paused
-            case .silenceDetected:
-                pillPhase = .silenceWarning
-            case .makingNote(let msg):
-                pillPhase = .makingNote(msg)
-            case .recordingSaved:
-                pillPhase = .readyToEnhance
-            case .noteSaved:
-                pillPhase = .saved
-            case .problem:
-                pillPhase = displayedHasAudio ? .readyToEnhance : .idle
-            }
-        }
+        let pillPhase = AdaptiveBottomPillView.resolvedPhase(
+            isRecording: recorder != nil,
+            isViewingActiveRecording: isViewingActiveRecording,
+            isPaused: isPaused,
+            silenceWarningActive: silenceWarningActive,
+            isBusy: busy,
+            isViewingActivePipeline: isViewingActivePipeline,
+            busyStatusText: statusText,
+            displayedHasAudio: displayedHasAudio,
+            displayedHasSummary: displayedHasSummary
+        )
         bottomPillView?.update(state: MainWindowPillState(
             phase: pillPhase,
             elapsedText: currentElapsedText,
@@ -5945,13 +5958,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         ))
     }
 
-    private func startElapsedTimer() {
-        recordingStartedAt = Date()
-        elapsedAccumulated = 0
-        elapsedSegmentStart = Date()
-        displayElapsedAccumulated = 0
-        displayElapsedSegmentStart = liveAwaitingModel ? nil : Date()
-        currentElapsedText = "00:00"
+    private func scheduleElapsedTimer() {
         elapsedTimer?.invalidate()
         let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
             self?.updateElapsedLabel()
@@ -5960,7 +5967,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         elapsedTimer = timer
     }
 
-    private func stopElapsedTimer() {
+    func startElapsedTimer() {
+        recordingStartedAt = Date()
+        elapsedAccumulated = 0
+        elapsedSegmentStart = Date()
+        displayElapsedAccumulated = 0
+        displayElapsedSegmentStart = liveAwaitingModel ? nil : Date()
+        currentElapsedText = "00:00"
+        scheduleElapsedTimer()
+    }
+
+    func stopElapsedTimer() {
         elapsedTimer?.invalidate()
         elapsedTimer = nil
         if let start = elapsedSegmentStart {
@@ -5976,7 +5993,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         }
     }
 
-    private func pauseElapsedCounting() {
+    func pauseElapsedCounting() {
         if let start = elapsedSegmentStart {
             elapsedAccumulated += Date().timeIntervalSince(start)
             elapsedSegmentStart = nil
@@ -5988,7 +6005,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         updateElapsedLabel()
     }
 
-    private func resumeElapsedCounting() {
+    func resumeElapsedCounting() {
         elapsedSegmentStart = Date()
         if !liveAwaitingModel {
             displayElapsedSegmentStart = Date()
@@ -5996,9 +6013,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         updateElapsedLabel()
     }
 
-    private func startDisplayElapsedClockIfNeeded() {
+    func startDisplayElapsedClockIfNeeded() {
         guard !liveAwaitingModel, displayElapsedSegmentStart == nil, !isPaused else { return }
         displayElapsedSegmentStart = Date()
+        if elapsedTimer != nil {
+            scheduleElapsedTimer()
+        }
         updateElapsedLabel()
     }
 
@@ -6010,7 +6030,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         displayElapsedAccumulated + (displayElapsedSegmentStart.map { Date().timeIntervalSince($0) } ?? 0)
     }
 
-    private func updateElapsedLabel() {
+    func updateElapsedLabel() {
         guard recordingStartedAt != nil else { return }
         let total = liveAwaitingModel ? 0 : currentDisplayElapsedSeconds()
         let seconds = max(0, Int(total))
@@ -6020,7 +6040,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             currentElapsedText = String(format: "%02d:%02d", seconds / 60, seconds % 60)
         }
 
-        if settings.silenceAlertEnabled && recorder != nil && !isPaused && canStopRecording {
+        if settings.silenceAlertEnabled && recorder != nil && !isPaused && canStopRecording && !liveAwaitingModel {
             let lastAudible = lastAudibleAudioAt ?? recordingStartedAt ?? Date()
             if Date().timeIntervalSince(lastAudible) >= settings.effectiveSilenceAlertSeconds {
                 if !silenceWarningActive {
@@ -6247,6 +6267,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         liveStartedAt = Date()
         liveTimer?.invalidate()
         liveTimer = nil
+        stopLiveWarmupProcess()
         stopNativeLiveStream()
         guard settings.liveTranscriptEnabled else {
             liveRecording = false
@@ -6275,12 +6296,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             return
         }
         startLiveChunkTimer()
+        if liveModel.isServerBacked {
+            startChunkModelWarmup(model: liveModel, session: liveSession)
+        }
     }
 
     private func startLiveChunkTimer() {
         liveTimer?.invalidate()
-        liveAwaitingModel = true
-        setLiveTranscript(L10n.tr("transcript.placeholder.model_loading"), isLive: true)
+        if displayElapsedSegmentStart == nil && displayElapsedAccumulated == 0 {
+            liveAwaitingModel = true
+            setLiveTranscript(L10n.tr("transcript.placeholder.model_loading"), isLive: true)
+        }
         let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
             self?.pollLiveTranscript(final: false)
         }
@@ -6288,12 +6314,113 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         liveTimer = timer
     }
 
-    private func markLiveModelReadyIfNeeded() {
+    private func stopLiveWarmupProcess() {
+        if let process = liveWarmupProcess, process.isRunning {
+            process.terminate()
+        }
+        liveWarmupProcess = nil
+    }
+
+    private func startChunkModelWarmup(model: ASRModelSpec, session: Int) {
+        stopLiveWarmupProcess()
+        guard FileManager.default.isExecutableFile(atPath: asrDispatcherPath) else { return }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: asrDispatcherPath)
+        process.arguments = ["--warmup", "--model", model.id]
+        process.environment = sanitizedChildEnvironment()
+        let output = Pipe()
+        let errors = Pipe()
+        process.standardOutput = output
+        process.standardError = errors
+        let pipesGroup = DispatchGroup()
+        pipesGroup.enter()
+        pipesGroup.enter()
+        let stdoutReader = PipeLineReader(
+            onLine: { _ in },
+            onEOF: { pipesGroup.leave() }
+        )
+        let stderrReader = PipeLineReader(
+            onLine: { [weak self] line in
+                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return }
+                DispatchQueue.main.async {
+                    self?.appendLiveLog("warmup stderr: \(trimmed.prefix(500))")
+                }
+            },
+            onEOF: { pipesGroup.leave() }
+        )
+        output.fileHandleForReading.readabilityHandler = { handle in
+            let data = handle.availableData
+            if data.isEmpty {
+                handle.readabilityHandler = nil
+                stdoutReader.finish()
+            } else {
+                stdoutReader.append(data)
+            }
+        }
+        errors.fileHandleForReading.readabilityHandler = { handle in
+            let data = handle.availableData
+            if data.isEmpty {
+                handle.readabilityHandler = nil
+                stderrReader.finish()
+            } else {
+                stderrReader.append(data)
+            }
+        }
+        process.terminationHandler = { [weak self] proc in
+            DispatchQueue.global(qos: .utility).async {
+                _ = pipesGroup.wait(timeout: .now() + 2.0)
+                DispatchQueue.main.async {
+                    output.fileHandleForReading.readabilityHandler = nil
+                    errors.fileHandleForReading.readabilityHandler = nil
+                    try? output.fileHandleForReading.close()
+                    try? errors.fileHandleForReading.close()
+                    guard let self else { return }
+                    if self.liveWarmupProcess === proc {
+                        self.liveWarmupProcess = nil
+                    }
+                    guard session == self.liveSession, self.liveRecording else { return }
+                    if proc.terminationStatus == 0 {
+                        self.appendLiveLog("chunk server warmup ready model=\(model.id)")
+                        self.markLiveModelReadyIfNeeded()
+                    } else {
+                        self.appendLiveLog("chunk server warmup exited \(proc.terminationStatus) model=\(model.id)")
+                    }
+                }
+            }
+        }
+        do {
+            try process.run()
+            liveWarmupProcess = process
+        } catch {
+            output.fileHandleForReading.readabilityHandler = nil
+            errors.fileHandleForReading.readabilityHandler = nil
+            stdoutReader.finish()
+            stderrReader.finish()
+            try? output.fileHandleForReading.close()
+            try? output.fileHandleForWriting.close()
+            try? errors.fileHandleForReading.close()
+            try? errors.fileHandleForWriting.close()
+            appendLiveLog("chunk server warmup failed to start: \(error.localizedDescription)")
+        }
+    }
+
+    func markLiveModelReadyIfNeeded(refreshPlaceholder: Bool = true) {
         guard liveAwaitingModel else { return }
         liveAwaitingModel = false
+        if lastAudibleAudioAt == nil {
+            lastAudibleAudioAt = Date()
+        }
         startDisplayElapsedClockIfNeeded()
         if recorder != nil && !isPaused {
             setStatus(recordingCaptureStatus())
+        }
+        if refreshPlaceholder && liveShowing && liveRecording {
+            let hasCaptionText = !liveCaption.displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let hasPieceText = !livePieces.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if !hasCaptionText && !hasPieceText {
+                setLiveTranscript(L10n.tr("transcript.placeholder.listening"), isLive: true)
+            }
         }
     }
 
@@ -6347,6 +6474,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         liveTimer = nil
         liveRecording = false
         liveAwaitingModel = false
+        stopLiveWarmupProcess()
         noteLiveAudioPath(from: recorderOutput)
         let savedLine = recorderOutput
             .split(separator: "\n")
@@ -6402,7 +6530,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             let speech = AppleLiveSpeechSession()
             liveSpeechSession = speech
             liveStreamDidStart = true
-            markLiveModelReadyIfNeeded()
             appendLiveLog("apple speech stream started locale=\(liveStreamAppleLocale)")
             speech.start(pcmURL: URL(fileURLWithPath: path), localeIdentifier: liveStreamAppleLocale) { [weak self] event in
                 DispatchQueue.main.async {
@@ -6523,7 +6650,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         liveRealtimeProcess = process
         liveRealtimeInput = input
         liveStreamDidStart = true
-        markLiveModelReadyIfNeeded()
         appendLiveLog("realtime stream started model=\(model.id)")
     }
 
@@ -6539,20 +6665,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         }
     }
 
-    private func handleRealtimeStreamLine(_ line: String) {
+    func handleRealtimeStreamLine(_ line: String) {
         guard let data = line.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let type = obj["type"] as? String else {
             return
         }
         switch type {
+        case "ready":
+            appendLiveLog("realtime stream model ready")
+            markLiveModelReadyIfNeeded()
         case "partial":
+            markLiveModelReadyIfNeeded(refreshPlaceholder: false)
             liveCaption.appendPartial(obj["text"] as? String ?? "")
             publishLiveCaption()
         case "partial_replace":
+            markLiveModelReadyIfNeeded(refreshPlaceholder: false)
             liveCaption.replacePartial(obj["text"] as? String ?? "")
             publishLiveCaption()
         case "final":
+            markLiveModelReadyIfNeeded(refreshPlaceholder: false)
             let start = (obj["start"] as? NSNumber)?.doubleValue ?? 0
             let end = (obj["end"] as? NSNumber)?.doubleValue ?? start
             liveCaption.commitFinal(start: start, end: end, text: obj["text"] as? String ?? "")
@@ -6573,9 +6705,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         }
     }
 
-    private func handleNativeStreamEvent(_ event: LiveCaptionStreamEvent) {
+    func handleNativeStreamEvent(_ event: LiveCaptionStreamEvent) {
         switch event {
+        case .ready:
+            appendLiveLog("apple speech model ready")
+            markLiveModelReadyIfNeeded()
         case .partialReplace, .partialAppend, .finalSegment:
+            markLiveModelReadyIfNeeded(refreshPlaceholder: false)
             liveCaption.apply(event)
             publishLiveCaption()
         case .failed(let message):
@@ -6668,7 +6804,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         }
         var text = liveCaption.displayText.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty {
-            text = liveRecording ? "Live transcript: listening…" : "Live transcript: (no speech recognized)"
+            text = liveRecording ? L10n.tr("transcript.placeholder.listening") : L10n.tr("transcript.placeholder.no_speech")
         }
         if let footer, !footer.isEmpty {
             text += "\n\n" + footer
@@ -6702,6 +6838,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     }
 
     private func stopNativeLiveStream() {
+        stopLiveWarmupProcess()
         liveSpeechSession?.requestStop()
         liveSpeechSession = nil
         if let process = liveRealtimeProcess, process.isRunning {
@@ -6774,7 +6911,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                             self.transcriptDrawerView.setTimedSegments(self.liveTimedSegments)
                         }
                     }
-                    self.markLiveModelReadyIfNeeded()
+                    if outcome.didLoadModel {
+                        let hasText = !outcome.pieces.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        self.markLiveModelReadyIfNeeded(refreshPlaceholder: !hasText)
+                    }
                     if !outcome.pieces.isEmpty {
                         self.showLiveText(footer: nil)
                     }
@@ -6791,6 +6931,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         var pieces: [String]
         var segments: [TranscriptTimedSegment]
         var moreExpected: Bool
+        var didLoadModel: Bool
     }
 
     /// Copies the in-progress recording, then transcribes each complete chunk not yet consumed.
@@ -6824,6 +6965,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         var consumed = start
         var pieces: [String] = []
         var segments: [TranscriptTimedSegment] = []
+        var anyChunkSucceeded = false
         var index = 0
         let liveModel = ASRModelCatalog.shared.resolveEffectiveLiveModel(
             for: localeId,
@@ -6852,6 +6994,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                     environment: liveEnv
                 )
                 if result.code == 0, let saved = try? String(contentsOf: output, encoding: .utf8) {
+                    anyChunkSucceeded = true
                     text = saved.trimmingCharacters(in: .whitespacesAndNewlines)
                 } else if result.code != 0 {
                     let detail = Self.redactSecret(result.output.trimmingCharacters(in: .whitespacesAndNewlines), environment: liveEnv)
@@ -6874,7 +7017,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             appendLiveLog(String(format: "chunk %.1f-%.1fs locale=%@ model=%@ final=%@ shown %.1fs after start, delay %.1fs: %@", consumed - take, chunkEnd, localeId, liveModel.id, final ? "yes" : "no", sinceStart, delay, text))
             #endif
         }
-        return LiveOutcome(consumed: consumed, pieces: pieces, segments: segments, moreExpected: false)
+        return LiveOutcome(
+            consumed: consumed,
+            pieces: pieces,
+            segments: segments,
+            moreExpected: false,
+            didLoadModel: anyChunkSucceeded
+        )
     }
 
     private func audioDuration(_ url: URL) -> Double? {
@@ -6926,7 +7075,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             if liveAwaitingModel {
                 text = L10n.tr("transcript.placeholder.model_loading")
             } else {
-                text = liveRecording ? "Live transcript: listening…" : "Live transcript: (no speech recognized)"
+                text = liveRecording ? L10n.tr("transcript.placeholder.listening") : L10n.tr("transcript.placeholder.no_speech")
             }
         }
         if let footer, !footer.isEmpty {

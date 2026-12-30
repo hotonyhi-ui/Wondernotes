@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT"
 
-APP_BUNDLE="$ROOT/Wondernotes.app"
+APP_BUNDLE="${APP_BUNDLE:-/Applications/Wondernotes.app}"
 SIGN_IDENTITY="${SIGN_IDENTITY:-Lecture Notes Local Signing}"
 DEFAULT_SIGN_IDENTITY="Lecture Notes Local Signing"
 EXPECTED_REQ='designated => identifier "com.tony.lecturenotes" and certificate root = H"789e8dfb82fb11707ab7196cb41d2a86f00184bb"'
@@ -57,7 +57,7 @@ swiftc -O -DWONDERNOTES_RELEASE -parse-as-library -target arm64-apple-macos26.0 
 echo "Compiling SummarizeTranscript.swift -> summarize-transcript..."
 swiftc -O -DWONDERNOTES_RELEASE -parse-as-library -target arm64-apple-macos26.0 "$ROOT/SummarizeTranscript.swift" -o "$ROOT/summarize-transcript"
 
-echo "Updating Wondernotes.app bundle..."
+echo "Updating $APP_BUNDLE bundle..."
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 cp "$ROOT/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
 cp "$ROOT/lecture-notes-app" "$APP_BUNDLE/Contents/MacOS/lecture-notes-app"
@@ -84,7 +84,7 @@ chmod +x \
   "$APP_BUNDLE/Contents/Resources/transcribe-recording" \
   "$APP_BUNDLE/Contents/Resources/summarize-transcript"
 
-echo "Signing Wondernotes.app inside-out with Hardened Runtime using \"$SIGN_IDENTITY\"..."
+echo "Signing $APP_BUNDLE inside-out with Hardened Runtime using \"$SIGN_IDENTITY\"..."
 # Note: add --timestamp when signing with an Apple Developer ID certificate.
 for helper in \
   "$APP_BUNDLE/Contents/Resources/lecture-recorder" \

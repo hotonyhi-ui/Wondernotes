@@ -1814,6 +1814,96 @@ class TestM3BugAuditRegressions(unittest.TestCase):
                 with self.assertRaises(asr_mod.ASRError):
                     asr_mod._resolve_model_files(model_spec)
 
+    def test_streaming_emits_ready_only_after_open_session_succeeds(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pcm = Path(tmp) / "live.pcm"
+            pcm.write_bytes(b"\x00\x00" * 16)
+
+            # llama_realtime: emits ready on success
+            ok_llama = mock.Mock()
+            out_ok = io.StringIO()
+            with mock.patch.object(asr_mod, "RealtimePCMSession", return_value=ok_llama):
+                with mock.patch.object(sys, "stdin", io.StringIO("stop\n")):
+                    with mock.patch("sys.stdout", out_ok):
+                        asr_mod.run_llama_realtime_stream(pcm, {"id": "voxtral-mini-4b-rt"}, {"id": "en_US"})
+            events = [json.loads(line) for line in out_ok.getvalue().splitlines() if line.strip()]
+            self.assertTrue(any(e.get("type") == "ready" for e in events), f"expected ready event, got {events}")
+
+            # llama_realtime: does not emit ready if open_session raises
+            fail_llama = mock.Mock()
+            fail_llama.token = None
+            fail_llama.open_session.side_effect = asr_mod.ASRError("boom")
+            out_fail = io.StringIO()
+            with mock.patch.object(asr_mod, "RealtimePCMSession", return_value=fail_llama):
+                with mock.patch("sys.stdout", out_fail):
+                    with self.assertRaises(asr_mod.ASRError):
+                        asr_mod.run_llama_realtime_stream(pcm, {"id": "voxtral-mini-4b-rt"}, {"id": "en_US"})
+            fail_events = [json.loads(line) for line in out_fail.getvalue().splitlines() if line.strip()]
+            self.assertFalse(any(e.get("type") == "ready" for e in fail_events))
+
+            # nemo_speech: emits ready on success
+            ok_nemo = mock.Mock()
+            out_nemo = io.StringIO()
+            with mock.patch.object(asr_mod, "NemoRealtimePCMSession", return_value=ok_nemo):
+                with mock.patch.object(sys, "stdin", io.StringIO("stop\n")):
+                    with mock.patch("sys.stdout", out_nemo):
+                        asr_mod.run_nemo_speech_stream(pcm, {"id": "nemotron-3.5-asr-streaming-0.6b"}, {"id": "en_US"})
+            nemo_events = [json.loads(line) for line in out_nemo.getvalue().splitlines() if line.strip()]
+            self.assertTrue(any(e.get("type") == "ready" for e in nemo_events), f"expected ready event, got {nemo_events}")
+
+            # nemo_speech: does not emit ready if open_session raises
+            fail_nemo = mock.Mock()
+            fail_nemo.token = None
+            fail_nemo.open_session.side_effect = asr_mod.ASRError("nemo boom")
+            out_nemo_fail = io.StringIO()
+            with mock.patch.object(asr_mod, "NemoRealtimePCMSession", return_value=fail_nemo):
+                with mock.patch("sys.stdout", out_nemo_fail):
+                    with self.assertRaises(asr_mod.ASRError):
+                        asr_mod.run_nemo_speech_stream(pcm, {"id": "nemotron-3.5-asr-streaming-0.6b"}, {"id": "en_US"})
+            nemo_fail_events = [json.loads(line) for line in out_nemo_fail.getvalue().splitlines() if line.strip()]
+            self.assertFalse(any(e.get("type") == "ready" for e in nemo_fail_events))
+
+            # cloud_gemini_live: emits ready on success
+            ok_gemini = mock.Mock()
+            ok_gemini.snapshot.return_value = ([], "", [], False, None)
+            ok_gemini.needs_rollover.return_value = False
+            ok_gemini.finish.return_value = ([], [])
+            out_gem = io.StringIO()
+            with mock.patch.dict(os.environ, {"LECTURE_NOTES_ASR_API_KEY": "AIzaTEST-1234"}, clear=False):
+                with mock.patch.object(asr_mod, "GeminiLiveSession", return_value=ok_gemini):
+                    with mock.patch.object(sys, "stdin", io.StringIO("stop\n")):
+                        with mock.patch("sys.stdout", out_gem):
+                            asr_mod.run_gemini_live_stream(pcm, {"id": "gemini-transcribe-live-1"}, {"id": "en_US"})
+            gem_events = [json.loads(line) for line in out_gem.getvalue().splitlines() if line.strip()]
+            self.assertTrue(any(e.get("type") == "ready" for e in gem_events), f"expected ready event, got {gem_events}")
+
+            # cloud_gemini_live: does not emit ready if open_session raises
+            fail_gemini = mock.Mock()
+            fail_gemini.open_session.side_effect = asr_mod.ASRError("gemini boom")
+            out_gem_fail = io.StringIO()
+            with mock.patch.dict(os.environ, {"LECTURE_NOTES_ASR_API_KEY": "AIzaTEST-1234"}, clear=False):
+                with mock.patch.object(asr_mod, "GeminiLiveSession", return_value=fail_gemini):
+                    with mock.patch("sys.stdout", out_gem_fail):
+                        with self.assertRaises(asr_mod.ASRError):
+                            asr_mod.run_gemini_live_stream(pcm, {"id": "gemini-transcribe-live-1"}, {"id": "en_US"})
+            gem_fail_events = [json.loads(line) for line in out_gem_fail.getvalue().splitlines() if line.strip()]
+            self.assertFalse(any(e.get("type") == "ready" for e in gem_fail_events))
+
+    def test_warmup_flag_invokes_server_ensure(self) -> None:
+        llama_model = {"id": "cohere-transcribe-2.0", "runtime": "llama_audio_transcriptions"}
+        nemo_model = {"id": "nemotron-3.5-asr-streaming-0.6b", "runtime": "nemo_speech"}
+        catalog = {"models": [llama_model, nemo_model]}
+        with mock.patch.object(asr_mod, "load_catalog", return_value=catalog):
+            with mock.patch.object(asr_mod, "ensure_llama_server") as ensure_llama:
+                code = asr_mod.main(["--warmup", "--model", "cohere-transcribe-2.0"])
+            self.assertEqual(code, 0)
+            ensure_llama.assert_called_once_with(llama_model)
+
+            with mock.patch.object(asr_mod, "ensure_nemo_server") as ensure_nemo:
+                code = asr_mod.main(["--warmup", "--model", "nemotron-3.5-asr-streaming-0.6b"])
+            self.assertEqual(code, 0)
+            ensure_nemo.assert_called_once_with(nemo_model)
+
 
 if __name__ == "__main__":
     unittest.main()

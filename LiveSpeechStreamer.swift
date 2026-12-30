@@ -77,6 +77,7 @@ final class AppleLiveSpeechSession {
         ) ?? sourceFormat
         let converter = try Self.makeConverter(from: sourceFormat, to: analyzerFormat)
         try await analyzer.prepareToAnalyze(in: analyzerFormat)
+        onEvent(.ready)
 
         let (inputSequence, inputBuilder) = AsyncStream.makeStream(of: AnalyzerInput.self)
         do {

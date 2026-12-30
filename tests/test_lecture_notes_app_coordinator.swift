@@ -71,6 +71,11 @@ struct LectureNotesAppCoordinatorTests {
             exit(0)
         }
 
+        if ProcessInfo.processInfo.environment["WN_TEST_UI_SYNC_CHILD"] == "1" {
+            runUISyncAndHeaderLayoutChild()
+            exit(failed > 0 ? 1 : 0)
+        }
+
         let fm = FileManager.default
         let tmpRoot = fm.temporaryDirectory.appendingPathComponent("ln-coord-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: tmpRoot, withIntermediateDirectories: true)
@@ -301,10 +306,344 @@ struct LectureNotesAppCoordinatorTests {
             expectEqual(perms, 0o600, "M6-11: materialized vault note has 0o600 permissions")
         }
 
+        // 11. AdaptiveBottomPillView.resolvedPhase unit checks
+        expectEqual(
+            AdaptiveBottomPillView.resolvedPhase(
+                isRecording: false,
+                isViewingActiveRecording: false,
+                isPaused: false,
+                silenceWarningActive: false,
+                isBusy: false,
+                isViewingActivePipeline: false,
+                busyStatusText: "Note saved.",
+                displayedHasAudio: false,
+                displayedHasSummary: false
+            ),
+            .idle,
+            "pill phase: new draft stays idle even when global status says Note saved."
+        )
+        expectEqual(
+            AdaptiveBottomPillView.resolvedPhase(
+                isRecording: false,
+                isViewingActiveRecording: false,
+                isPaused: false,
+                silenceWarningActive: false,
+                isBusy: false,
+                isViewingActivePipeline: false,
+                busyStatusText: "Recording saved.",
+                displayedHasAudio: true,
+                displayedHasSummary: true
+            ),
+            .saved,
+            "pill phase: summarized lecture shows saved even when global status says Recording saved."
+        )
+        expectEqual(
+            AdaptiveBottomPillView.resolvedPhase(
+                isRecording: false,
+                isViewingActiveRecording: false,
+                isPaused: false,
+                silenceWarningActive: false,
+                isBusy: true,
+                isViewingActivePipeline: false,
+                busyStatusText: "Summarizing…",
+                displayedHasAudio: true,
+                displayedHasSummary: false
+            ),
+            .readyToEnhance,
+            "pill phase: browsing another lecture while busy shows that lecture's phase"
+        )
+        expectEqual(
+            AdaptiveBottomPillView.resolvedPhase(
+                isRecording: false,
+                isViewingActiveRecording: false,
+                isPaused: false,
+                silenceWarningActive: false,
+                isBusy: true,
+                isViewingActivePipeline: true,
+                busyStatusText: "Summarizing…",
+                displayedHasAudio: true,
+                displayedHasSummary: false
+            ),
+            .makingNote("Summarizing…"),
+            "pill phase: viewing the active pipeline lecture shows makingNote"
+        )
+
+        // 12. Full AppDelegate UI sync & titlebar/copy overlap regression check (isolated LECTURE_NOTES_ROOT)
+        let uiChild = Process()
+        uiChild.executableURL = URL(fileURLWithPath: exe)
+        var uiEnv = ProcessInfo.processInfo.environment
+        uiEnv["WN_TEST_UI_SYNC_CHILD"] = "1"
+        uiEnv["LECTURE_NOTES_ROOT"] = tmpRoot.path
+        uiEnv["LECTURE_NOTES_SKIP_FIRST_RUN_SETUP"] = "1"
+        uiChild.environment = uiEnv
+        try uiChild.run()
+        uiChild.waitUntilExit()
+        expectEqual(uiChild.terminationStatus, 0, "UI sync & header overlap child checks pass")
+
         if failed > 0 {
             fputs("FAILED: \(failed) failed, \(passed) passed\n", stderr)
             exit(1)
         }
         print("OK: all \(passed) coordinator assertions passed")
+    }
+
+    private static func findViews(in root: NSView, matching: (NSView) -> Bool) -> [NSView] {
+        var result: [NSView] = []
+        if matching(root) { result.append(root) }
+        for sub in root.subviews {
+            result.append(contentsOf: findViews(in: sub, matching: matching))
+        }
+        return result
+    }
+
+    @MainActor
+    private static func runUISyncAndHeaderLayoutChild() {
+        let fm = FileManager.default
+        let root = LectureNotesPaths.projectRootURL
+        let recsDir = root.appendingPathComponent("recordings", isDirectory: true)
+        let notesDir = root.appendingPathComponent("notes", isDirectory: true)
+        try? fm.createDirectory(at: recsDir, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: notesDir, withIntermediateDirectories: true)
+
+        let defaults = UserDefaults.standard
+        let savedPaneMode = defaults.object(forKey: "mainWindowPaneMode")
+        defer {
+            if let savedPaneMode {
+                defaults.set(savedPaneMode, forKey: "mainWindowPaneMode")
+            } else {
+                defaults.removeObject(forKey: "mainWindowPaneMode")
+            }
+        }
+        defaults.set(MainWindowLayout.PaneMode.both.rawValue, forKey: "mainWindowPaneMode")
+
+        let app = LectureApplication.shared
+        let delegate = AppDelegate()
+        let origNotesFolder = delegate.settings.storedNotesFolderPath
+        delegate.settings.notesFolderPath = notesDir.path
+        defer {
+            delegate.settings.notesFolderPath = origNotesFolder
+        }
+        app.delegate = delegate
+        delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+
+        guard let window = app.windows.first(where: { $0.title == "Wondernotes" }),
+              let contentView = window.contentView else {
+            expect(false, "main window exists")
+            return
+        }
+        window.setFrameOrigin(NSPoint(x: -5000, y: -5000))
+
+        // Ensure summary inspector is closed so default Both width matches the reported overlap case.
+        let buttons = findViews(in: contentView) { $0 is NSButton }.compactMap { $0 as? NSButton }
+        if let summaryBtn = buttons.first(where: { $0.toolTip == L10n.tr("summary.title") }),
+           summaryBtn.state == .on || delegate.transcriptDrawerView.frame.width < 392 {
+            // Only toggle if summary inspector is actually open
+            if let summaryView = findViews(in: contentView, matching: { $0 is SummaryInspectorView }).first,
+               !summaryView.isHidden {
+                summaryBtn.performClick(nil)
+            }
+        }
+
+        let engineButton = buttons.first { $0.toolTip == L10n.tr("settings.section.engines") }
+        let copyButton = buttons.first {
+            $0.toolTip == L10n.tr("common.copy") && $0.superview?.superview === delegate.transcriptDrawerView
+        }
+        let paneSwitch = findViews(in: contentView) { $0 is PaneModeSwitch }.first as? PaneModeSwitch
+
+        func assertNoHeaderOverlap(_ label: String, expectedHeaderHeight: CGFloat) {
+            window.layoutIfNeeded()
+            contentView.layoutSubtreeIfNeeded()
+            let headerH = delegate.transcriptDrawerView.headerFrameForTesting.height
+            expect(abs(headerH - expectedHeaderHeight) <= 0.5,
+                   "[\(label)] header height is \(expectedHeaderHeight)pt (got \(headerH))")
+            guard let engineButton, let copyButton else {
+                expect(false, "[\(label)] located engineButton and copyButton")
+                return
+            }
+            let engineRect = engineButton.convert(engineButton.bounds, to: contentView)
+            let copyRect = copyButton.convert(copyButton.bounds, to: contentView)
+            expect(!engineRect.intersects(copyRect),
+                   "[\(label)] engineButton \(engineRect) and copyButton \(copyRect) must not overlap")
+        }
+
+        assertNoHeaderOverlap("initial-both", expectedHeaderHeight: 68)
+        paneSwitch?.onChange?(.transcript)
+        assertNoHeaderOverlap("transcript", expectedHeaderHeight: 40)
+        paneSwitch?.onChange?(.both)
+        assertNoHeaderOverlap("transcript-to-both", expectedHeaderHeight: 68)
+        paneSwitch?.onChange?(.notes)
+        window.layoutIfNeeded()
+        paneSwitch?.onChange?(.both)
+        assertNoHeaderOverlap("notes-to-both", expectedHeaderHeight: 68)
+
+        // Seed isolated lectures: A (audio only), B (audio + summary), D (text-only draft)
+        let audioA = recsDir.appendingPathComponent("lec-a.m4a")
+        let audioB = recsDir.appendingPathComponent("lec-b.m4a")
+        let summaryB = recsDir.appendingPathComponent("lec-b.summary.md")
+        try? Data("audioA".utf8).write(to: audioA)
+        try? Data("audioB".utf8).write(to: audioB)
+        try? Data("# Summary B\n".utf8).write(to: summaryB)
+
+        let lecA = LectureRecord(
+            id: "lec-a",
+            title: "Lecture A",
+            spaceID: nil,
+            createdAt: Date(),
+            updatedAt: Date(),
+            durationSeconds: 30,
+            audioFileName: audioA.lastPathComponent,
+            notesFileName: nil,
+            transcriptFileName: nil,
+            summaryFileName: nil,
+            obsidianNotePath: nil,
+            localeIdentifier: nil,
+            modelID: nil,
+            templateID: nil
+        )
+        let lecB = LectureRecord(
+            id: "lec-b",
+            title: "Lecture B",
+            spaceID: nil,
+            createdAt: Date(),
+            updatedAt: Date(),
+            durationSeconds: 45,
+            audioFileName: audioB.lastPathComponent,
+            notesFileName: nil,
+            transcriptFileName: nil,
+            summaryFileName: summaryB.lastPathComponent,
+            obsidianNotePath: nil,
+            localeIdentifier: nil,
+            modelID: nil,
+            templateID: nil
+        )
+        let draftD = LectureRecord(
+            id: "lec-draft",
+            title: "Draft D",
+            spaceID: nil,
+            createdAt: Date(),
+            updatedAt: Date(),
+            durationSeconds: 0,
+            audioFileName: nil,
+            notesFileName: nil,
+            transcriptFileName: nil,
+            summaryFileName: nil,
+            obsidianNotePath: nil,
+            localeIdentifier: nil,
+            modelID: nil,
+            templateID: nil
+        )
+        delegate.libraryStore.upsertLecture(lecA)
+        delegate.libraryStore.upsertLecture(lecB)
+        delegate.libraryStore.upsertLecture(draftD)
+
+        // After "Recording saved." on A -> New Lecture must show .idle (canStart=true, canMakeNote=false)
+        delegate.selectLecture(id: lecA.id)
+        delegate.setStatus("Recording saved.")
+        expectEqual(delegate.bottomPillView.currentPhase, .readyToEnhance, "Lecture A after Recording saved. shows readyToEnhance")
+        delegate.newLectureAction()
+        expectEqual(delegate.bottomPillView.currentPhase, .idle, "New Lecture after Recording saved. switches pill to idle")
+        expectEqual(delegate.bottomPillView.lastStateForTesting?.canStart, true, "New Lecture enables start")
+        expectEqual(delegate.bottomPillView.lastStateForTesting?.canMakeNote, false, "New Lecture disables makeNote")
+
+        // After "Recording saved." on A -> selecting summarized B must show .saved
+        delegate.selectLecture(id: lecA.id)
+        delegate.setStatus("Recording saved.")
+        delegate.selectLecture(id: lecB.id)
+        expectEqual(delegate.bottomPillView.currentPhase, .saved, "Selecting summarized Lecture B after Recording saved. shows saved")
+
+        // After "Note saved." on B -> New Lecture shows .idle; selecting unsummarized A shows .readyToEnhance
+        delegate.setStatus("Note saved.")
+        delegate.newLectureAction()
+        expectEqual(delegate.bottomPillView.currentPhase, .idle, "New Lecture after Note saved. switches pill to idle")
+        delegate.selectLecture(id: lecA.id)
+        expectEqual(delegate.bottomPillView.currentPhase, .readyToEnhance, "Selecting Lecture A after Note saved. shows readyToEnhance")
+
+        // While busy on A: A shows .makingNote, B shows .saved with disabled actions, New Lecture shows .idle with disabled start
+        delegate.busy = true
+        delegate.activePipelineLectureID = lecA.id
+        delegate.setStatus("Summarizing…")
+        expectEqual(delegate.bottomPillView.currentPhase, .makingNote("Summarizing…"), "Active pipeline lecture A shows makingNote")
+        delegate.selectLecture(id: lecB.id)
+        expectEqual(delegate.bottomPillView.currentPhase, .saved, "Switching to B while A is busy shows B's saved phase")
+        expectEqual(delegate.bottomPillView.lastStateForTesting?.canStart, false, "Busy disables start while viewing B")
+        expectEqual(delegate.bottomPillView.lastStateForTesting?.canMakeNote, false, "Busy disables makeNote while viewing B")
+        expectEqual(delegate.bottomPillView.regeneratePopUpIsEnabledForTesting, false, "Busy disables regeneratePopUp while viewing B")
+        delegate.newLectureAction()
+        expectEqual(delegate.bottomPillView.currentPhase, .idle, "New Lecture while A is busy shows idle")
+        expectEqual(delegate.bottomPillView.lastStateForTesting?.canStart, false, "Busy disables start on New Lecture")
+
+        delegate.busy = false
+        delegate.activePipelineLectureID = nil
+        delegate.setStatus(L10n.tr("status.ready"))
+
+        // Text-only persisted draft must stay .idle even if recordingURL still points to A
+        delegate.recordingURL = audioA
+        delegate.selectLecture(id: draftD.id)
+        expectEqual(delegate.bottomPillView.currentPhase, .idle, "Text-only draft stays idle despite stale recordingURL")
+        expectEqual(delegate.bottomPillView.lastStateForTesting?.canMakeNote, false, "Text-only draft disables makeNote")
+
+        // 13. Model-loading placeholder clearing & timeclock start timing
+        delegate.newLectureAction()
+        delegate.recorder = Process()
+        // 13a. Realtime stream JSON "ready" event
+        delegate.isPaused = false
+        delegate.liveRecording = true
+        delegate.liveShowing = true
+        delegate.liveAwaitingModel = true
+        delegate.setStatus(L10n.tr("status.model_loading"))
+        delegate.startElapsedTimer()
+        delegate.transcriptDrawerView.updateTranscript(L10n.tr("transcript.placeholder.model_loading"), isLive: true)
+        delegate.updateElapsedLabel()
+        expectEqual(delegate.currentElapsedText, "00:00", "clock stays 00:00 while awaiting realtime model")
+        expect(delegate.displayElapsedSegmentStart == nil, "display clock segment does not start while awaiting realtime model")
+        expectEqual(delegate.currentStatusText, L10n.tr("status.model_loading"), "status shows model_loading while awaiting realtime model")
+        delegate.handleRealtimeStreamLine("{\"type\":\"ready\"}")
+        expect(!delegate.liveAwaitingModel, "realtime ready clears liveAwaitingModel")
+        expect(delegate.displayElapsedSegmentStart != nil, "realtime ready starts display clock segment")
+        expectEqual(delegate.currentStatusText, "Recording Mac playback audio…", "realtime ready updates status from model_loading")
+        expectEqual(delegate.liveTranscriptText, L10n.tr("transcript.placeholder.listening"), "realtime ready replaces model_loading placeholder with listening")
+        expectEqual(delegate.transcriptDrawerView.currentTranscript, L10n.tr("transcript.placeholder.listening"), "drawer shows listening after realtime ready")
+        delegate.stopElapsedTimer()
+
+        // 13b. Apple Speech .ready event
+        delegate.isPaused = false
+        delegate.liveRecording = true
+        delegate.liveShowing = true
+        delegate.liveAwaitingModel = true
+        delegate.setStatus(L10n.tr("status.model_loading"))
+        delegate.startElapsedTimer()
+        delegate.transcriptDrawerView.updateTranscript(L10n.tr("transcript.placeholder.model_loading"), isLive: true)
+        delegate.updateElapsedLabel()
+        expectEqual(delegate.currentElapsedText, "00:00", "clock stays 00:00 while awaiting apple speech model")
+        expect(delegate.displayElapsedSegmentStart == nil, "display clock segment does not start while awaiting apple speech model")
+        delegate.handleNativeStreamEvent(.ready)
+        expect(!delegate.liveAwaitingModel, "apple speech ready clears liveAwaitingModel")
+        expect(delegate.displayElapsedSegmentStart != nil, "apple speech ready starts display clock segment")
+        expectEqual(delegate.currentStatusText, "Recording Mac playback audio…", "apple speech ready updates status from model_loading")
+        expectEqual(delegate.liveTranscriptText, L10n.tr("transcript.placeholder.listening"), "apple speech ready replaces model_loading placeholder with listening")
+        expectEqual(delegate.transcriptDrawerView.currentTranscript, L10n.tr("transcript.placeholder.listening"), "drawer shows listening after apple speech ready")
+        delegate.stopElapsedTimer()
+
+        // 13c. Paused while model loads -> ready clears placeholder but waits for resume to start clock
+        delegate.isPaused = false
+        delegate.liveRecording = true
+        delegate.liveShowing = true
+        delegate.liveAwaitingModel = true
+        delegate.startElapsedTimer()
+        delegate.isPaused = true
+        delegate.pauseElapsedCounting()
+        delegate.markLiveModelReadyIfNeeded()
+        expect(!delegate.liveAwaitingModel, "ready while paused clears liveAwaitingModel")
+        expect(delegate.displayElapsedSegmentStart == nil, "ready while paused keeps display clock segment stopped")
+        expectEqual(delegate.currentElapsedText, "00:00", "clock stays 00:00 when ready arrives while paused")
+        expectEqual(delegate.liveTranscriptText, L10n.tr("transcript.placeholder.listening"), "ready while paused replaces model_loading placeholder")
+        expectEqual(delegate.transcriptDrawerView.currentTranscript, L10n.tr("transcript.placeholder.listening"), "drawer shows listening when ready arrives while paused")
+        delegate.isPaused = false
+        delegate.resumeElapsedCounting()
+        expect(delegate.displayElapsedSegmentStart != nil, "resuming after ready starts display clock segment")
+        delegate.stopElapsedTimer()
+        delegate.liveRecording = false
+        delegate.liveShowing = false
+        delegate.recorder = nil
     }
 }

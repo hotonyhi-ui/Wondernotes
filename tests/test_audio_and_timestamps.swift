@@ -190,9 +190,48 @@ check(waveform.currentBarHeights.allSatisfy { $0.isFinite && $0 >= 4 }, "LiveWav
 
 let tempAudioURL = FileManager.default.temporaryDirectory.appendingPathComponent("wondernotes-nonexistent-\(UUID().uuidString).m4a")
 playerBar.load(audioURL: tempAudioURL, durationHint: 0)
+checkEqual(playerBar.hasActivePlayer, false, "load defers AVPlayer creation until playback starts")
 playerBar.seek(to: 1e18, autoPlay: false)
 check(playerBar.currentTimeSeconds.isFinite && playerBar.currentTimeSeconds <= 86400 * 365, "seek clamps extreme target when duration is unknown")
+checkEqual(playerBar.hasActivePlayer, false, "non-autoplay seek keeps AVPlayer deferred")
 playerBar.stopAndClear()
+
+// 5c. Lazy AVPlayer lifecycle: scrubbing/skipping stays idle; play or autoplay seek creates player; switching lectures tears it down
+let lazyAudioURL1 = FileManager.default.temporaryDirectory.appendingPathComponent("wondernotes-lazy-1-\(UUID().uuidString).m4a")
+let lazyAudioURL2 = FileManager.default.temporaryDirectory.appendingPathComponent("wondernotes-lazy-2-\(UUID().uuidString).m4a")
+playerBar.load(audioURL: lazyAudioURL1, durationHint: 120)
+checkEqual(playerBar.currentAudioURL, lazyAudioURL1, "load sets currentAudioURL")
+checkEqual(playerBar.durationSeconds, 120, "load applies durationHint")
+checkEqual(playerBar.hasActivePlayer, false, "idle loaded lecture does not create AVPlayer")
+
+playerBar.seek(to: 30, autoPlay: false)
+checkEqual(playerBar.currentTimeSeconds, 30, "idle seek updates currentTimeSeconds")
+checkEqual(playerBar.hasActivePlayer, false, "idle seek does not create AVPlayer")
+
+playerBar.skip(by: 15)
+checkEqual(playerBar.currentTimeSeconds, 45, "idle skip updates currentTimeSeconds")
+checkEqual(playerBar.hasActivePlayer, false, "idle skip does not create AVPlayer")
+
+playerBar.load(audioURL: lazyAudioURL1, durationHint: 120)
+checkEqual(playerBar.currentTimeSeconds, 45, "reloading same idle URL preserves scrubbed position")
+checkEqual(playerBar.hasActivePlayer, false, "reloading same idle URL keeps AVPlayer deferred")
+
+playerBar.setPlaybackDisabled(true, reason: "Recording")
+playerBar.seek(to: 10, autoPlay: true)
+checkEqual(playerBar.hasActivePlayer, false, "autoplay seek while playback disabled does not create AVPlayer")
+playerBar.setPlaybackDisabled(false)
+
+playerBar.togglePlayPause()
+checkEqual(playerBar.hasActivePlayer, true, "pressing play instantiates AVPlayer")
+
+playerBar.load(audioURL: lazyAudioURL2, durationHint: 60)
+checkEqual(playerBar.currentAudioURL, lazyAudioURL2, "switching lectures updates currentAudioURL")
+checkEqual(playerBar.hasActivePlayer, false, "switching lectures tears down previous AVPlayer without eagerly creating a new one")
+
+playerBar.seek(to: 10, autoPlay: true)
+checkEqual(playerBar.hasActivePlayer, true, "autoplay seek on idle lecture instantiates AVPlayer")
+playerBar.stopAndClear()
+checkEqual(playerBar.hasActivePlayer, false, "stopAndClear tears down AVPlayer")
 
 let textView = TimestampAwareNotesTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
 var seekCaptured: TimeInterval?

@@ -1,6 +1,7 @@
 import Foundation
 
 enum LiveCaptionStreamEvent: Equatable {
+    case ready
     case partialReplace(String)
     case partialAppend(String)
     case finalSegment(start: Double, end: Double, text: String)
@@ -54,7 +55,7 @@ struct LiveCaptionAssembler: Equatable {
             appendPartial(text)
         case .finalSegment(let start, let end, let text):
             commitFinal(start: start, end: end, text: text)
-        case .failed, .finished:
+        case .ready, .failed, .finished:
             break
         }
     }

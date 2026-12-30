@@ -1002,6 +1002,37 @@ final class AdaptiveBottomPillView: NSView {
     private var cursorTrackingArea: NSTrackingArea?
 
     private(set) var currentPhase: MainWindowPillPhase = .idle
+    var regeneratePopUpIsEnabledForTesting: Bool? { regeneratePopUp?.isEnabled }
+    var lastStateForTesting: MainWindowPillState? { lastState }
+
+    static func resolvedPhase(
+        isRecording: Bool,
+        isViewingActiveRecording: Bool,
+        isPaused: Bool,
+        silenceWarningActive: Bool,
+        isBusy: Bool,
+        isViewingActivePipeline: Bool,
+        busyStatusText: String,
+        displayedHasAudio: Bool,
+        displayedHasSummary: Bool
+    ) -> MainWindowPillPhase {
+        if isRecording && isViewingActiveRecording {
+            if isPaused {
+                return .paused
+            }
+            if silenceWarningActive {
+                return .silenceWarning
+            }
+            return .recording
+        }
+        if isBusy && isViewingActivePipeline {
+            return .makingNote(busyStatusText)
+        }
+        if displayedHasSummary && displayedHasAudio {
+            return .saved
+        }
+        return displayedHasAudio ? .readyToEnhance : .idle
+    }
 
     init(actions: MainWindowPillActions) {
         self.actions = actions
@@ -1330,6 +1361,7 @@ final class AdaptiveBottomPillView: NSView {
             regenPopup.font = .systemFont(ofSize: 12, weight: .medium)
             regenPopup.target = self
             regenPopup.action = #selector(handleRegeneratePopupChanged(_:))
+            regenPopup.isEnabled = state.canMakeNote
             regeneratePopUp = regenPopup
             populateRegeneratePopUp(regenPopup)
             regenPopup.toolTip = L10n.tr("pill.regenerate")
@@ -1391,6 +1423,7 @@ final class AdaptiveBottomPillView: NSView {
         case .makingNote(let msg):
             makingNoteLabel?.stringValue = msg
         case .saved:
+            regeneratePopUp?.isEnabled = state.canMakeNote
             newRecordingButton?.isEnabled = state.canStart
         }
     }
@@ -2107,6 +2140,9 @@ final class TranscriptDrawerView: NSView {
     private let copyButton = HoverAwareButton()
     var copyButtonToolTip: String? { copyButton.toolTip }
     var cancelRetranscribeToolTip: String? { cancelRetranscribeButton.toolTip }
+    var headerFrameForTesting: NSRect { headerView.frame }
+    var copyButtonFrameInDrawerForTesting: NSRect { copyButton.convert(copyButton.bounds, to: self) }
+    var usesWrappedRetranscribeActionsForTesting: Bool { usesWrappedRetranscribeActions }
     var titleFitsWithoutTruncationForTesting: Bool {
         titleLabel.layoutSubtreeIfNeeded()
         let needed = titleLabel.intrinsicContentSize.width
@@ -3129,8 +3165,11 @@ final class TranscriptDrawerView: NSView {
     }
 
     override func layout() {
-        super.layout()
+        // Update header height/constraints before AppKit sizes headerView and its subviews,
+        // otherwise changing headerHeightConstraint after super.layout() leaves copyButton
+        // offset against a stale headerView frame height.
         updateHeaderLayoutForWidth()
+        super.layout()
         if isHighlightActive,
            let idx = currentPlaybackState.activeWordIndex,
            playbackWordTokens.indices.contains(idx) {

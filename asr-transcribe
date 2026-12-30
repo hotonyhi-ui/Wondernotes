@@ -1700,6 +1700,7 @@ def run_gemini_live_stream(pcm_path: Path, model: dict[str, Any], locale: dict[s
         raise ASRError(f"Refusing to open live PCM file {pcm_path}: {exc}") from None
     try:
         session.open_session()
+        emit({"type": "ready"})
         with os.fdopen(pcm_fd, "rb", buffering=0) as handle:
             pcm_fd = -1
             while True:
@@ -2120,6 +2121,7 @@ def run_llama_realtime_stream(pcm_path: Path, model: dict[str, Any], locale: dic
         raise ASRError(f"Refusing to open live PCM file {pcm_path}: {exc}") from None
     try:
         session.open_session()
+        emit({"type": "ready"})
         with os.fdopen(pcm_fd, "rb", buffering=0) as handle:
             pcm_fd = -1
             while True:
@@ -2451,6 +2453,7 @@ def run_nemo_speech_stream(pcm_path: Path, model: dict[str, Any], locale: dict[s
         raise ASRError(f"Refusing to open live PCM file {pcm_path}: {exc}") from None
     try:
         session.open_session()
+        emit({"type": "ready"})
         with os.fdopen(pcm_fd, "rb", buffering=0) as handle:
             pcm_fd = -1
             while True:
@@ -3154,9 +3157,29 @@ def main(argv: list[str] | None = None) -> int:
         default="",
         help="Tail a growing 16 kHz mono PCM16 file and print JSON caption events.",
     )
+    parser.add_argument(
+        "--warmup",
+        action="store_true",
+        help="Start the managed ASR server for --model and exit once ready.",
+    )
     args = parser.parse_args(argv)
 
     secret = os.environ.get("LECTURE_NOTES_ASR_API_KEY", "").strip() or None
+
+    if args.warmup:
+        try:
+            catalog = load_catalog()
+            model = find_model(catalog, args.model)
+            runtime = str(model.get("runtime") or "")
+            if runtime in ("llama_chat", "llama_audio_transcriptions", "llama_realtime"):
+                ensure_llama_server(model)
+            elif runtime == "nemo_speech":
+                ensure_nemo_server(model)
+            return 0
+        except ASRError as e:
+            die(f"Error: {e}", code=1, secret=secret)
+        except Exception as e:
+            die(f"Unexpected error: {e}", code=1, secret=secret)
 
     if args.stream_pcm:
         pcm_path = Path(os.path.abspath(os.path.expanduser(args.stream_pcm)))

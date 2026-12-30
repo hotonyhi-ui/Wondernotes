@@ -63,6 +63,9 @@ struct LiveStreamingTests {
         expect(assembler.displayText == "hello world tail next", "apply replace partial")
         assembler.apply(.finalSegment(start: 4, end: 5, text: "next"))
         expect(assembler.segments.count == 4, "apply final segment")
+        assembler.apply(.ready)
+        expect(assembler.segments.count == 4, "ready event does not change committed segments")
+        expect(assembler.partial.isEmpty, "ready event does not change partial text")
         assembler.apply(.failed("ignored"))
         expect(assembler.segments.count == 4, "failure event does not change captions")
     }
