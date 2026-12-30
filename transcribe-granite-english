@@ -16,6 +16,7 @@ import base64
 import fcntl
 import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -23,21 +24,41 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import wave
 from pathlib import Path
 
 _LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+_SENSITIVE_ENV_KEYS = (
+    "LECTURE_NOTES_ASR_API_KEY",
+    "LECTURE_NOTES_CUSTOM_BASE_URL",
+    "LECTURE_NOTES_CUSTOM_MODEL",
+)
+
+
+def _child_env() -> dict[str, str]:
+    env = os.environ.copy()
+    for key in _SENSITIVE_ENV_KEYS:
+        env.pop(key, None)
+    return env
 
 
 def _write_private_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    data = text.encode("utf-8")
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
     fd = os.open(str(path), flags, 0o600)
     try:
-        os.write(fd, text.encode("utf-8"))
+        os.fchmod(fd, 0o600)
+        view = memoryview(data)
+        while view:
+            written = os.write(fd, view)
+            if written <= 0:
+                raise OSError("Short write while writing private text file")
+            view = view[written:]
     finally:
         os.close(fd)
 
@@ -52,21 +73,35 @@ def _read_server_key(model_dir: Path) -> str | None:
     except OSError:
         return None
 
+
+def _is_in_app_bundle(path: Path) -> bool:
+    current = path.resolve()
+    for parent in (current, *current.parents):
+        if parent.suffix == ".app" and (parent / "Contents" / "Resources").is_dir():
+            return True
+    return False
+
+
 def resolve_project_root() -> Path:
-    override = os.environ.get("LECTURE_NOTES_ROOT", "").strip()
-    if override:
-        return Path(override).expanduser().resolve()
-    current = Path(__file__).resolve().parent
-    for _ in range(8):
-        if (current / "asr-catalog.json").is_file() and (
-            (current / "build.sh").is_file() or (current / "LectureNotesApp.swift").is_file()
-        ):
-            return current
-        if current.parent == current:
-            break
-        current = current.parent
+    script_dir = Path(__file__).resolve().parent
+    in_bundle = _is_in_app_bundle(script_dir)
+    if not in_bundle:
+        override = os.environ.get("LECTURE_NOTES_ROOT", "").strip()
+        if override:
+            return Path(override).expanduser().resolve()
+    starts = [script_dir] if in_bundle else [script_dir, Path.cwd()]
+    for start in starts:
+        current = start
+        for _ in range(8):
+            if (current / "asr-catalog.json").is_file() and (
+                (current / "build.sh").is_file() or (current / "LectureNotesApp.swift").is_file()
+            ):
+                return current
+            if current.parent == current:
+                break
+            current = current.parent
     support = Path.home() / "Library" / "Application Support" / "Lecture Notes"
-    support.mkdir(parents=True, exist_ok=True)
+    support.mkdir(parents=True, exist_ok=True, mode=0o700)
     return support
 
 ROOT = resolve_project_root()
@@ -83,8 +118,28 @@ TEMPERATURE = 0
 CHUNK_SECONDS = 120.0
 
 
-def die(msg: str, code: int = 1) -> None:
-    print(msg, file=sys.stderr)
+def _redact_secret(text: str, secret: str | None) -> str:
+    if not text or not secret:
+        return text
+    out = text
+    candidates = [secret]
+    quoted = urllib.parse.quote(secret, safe="")
+    if quoted and quoted != secret:
+        candidates.append(quoted)
+    for cand in candidates:
+        if len(cand) >= 4:
+            out = out.replace(cand, "[REDACTED]")
+        else:
+            out = re.sub(
+                rf"(?<![A-Za-z0-9]){re.escape(cand)}(?![A-Za-z0-9])",
+                "[REDACTED]",
+                out,
+            )
+    return out
+
+
+def die(msg: str, code: int = 1, secret: str | None = None) -> None:
+    print(_redact_secret(msg, secret), file=sys.stderr)
     raise SystemExit(code)
 
 
@@ -105,14 +160,45 @@ def touch_last_used() -> None:
         pass
 
 
+def _cleanup_failed_server_start(proc: Any, pid_path: Path, key_path: Path) -> None:
+    try:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3.0)
+            except Exception:
+                proc.kill()
+                try:
+                    proc.wait(timeout=2.0)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    for p in (pid_path, key_path):
+        try:
+            if not p.is_symlink():
+                p.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def ensure_server() -> None:
     MODEL_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     lock_path = MODEL_DIR.parent / ".asr-server.lock"
     lock_flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
     if hasattr(os, "O_NOFOLLOW"):
         lock_flags |= os.O_NOFOLLOW
-    lock_f = os.fdopen(os.open(str(lock_path), lock_flags, 0o600), "a", encoding="utf-8")
-    fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
+    lock_fd = os.open(str(lock_path), lock_flags, 0o600)
+    try:
+        lock_f = os.fdopen(lock_fd, "a", encoding="utf-8")
+    except Exception:
+        os.close(lock_fd)
+        raise
+    try:
+        fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
+    except Exception:
+        lock_f.close()
+        raise
     try:
         if server_ready():
             touch_last_used()
@@ -127,7 +213,12 @@ def ensure_server() -> None:
         log_flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
         if hasattr(os, "O_NOFOLLOW"):
             log_flags |= os.O_NOFOLLOW
-        log_f = os.fdopen(os.open(str(log_path), log_flags, 0o600), "ab", buffering=0)
+        log_fd = os.open(str(log_path), log_flags, 0o600)
+        try:
+            log_f = os.fdopen(log_fd, "ab", buffering=0)
+        except Exception:
+            os.close(log_fd)
+            raise
         cmd = [
             str(LLAMA_BIN),
             "-m", str(MODEL),
@@ -148,20 +239,24 @@ def ensure_server() -> None:
                 stdout=log_f,
                 stderr=subprocess.STDOUT,
                 cwd=str(ROOT),
+                env=_child_env(),
                 start_new_session=True,
             )
         finally:
             log_f.close()
-        _write_private_text(MODEL_DIR / "llama-server.pid", f"{proc.pid}\n")
-        deadline = time.time() + 180
-        while time.time() < deadline:
+        pid_path = MODEL_DIR / "llama-server.pid"
+        _write_private_text(pid_path, f"{proc.pid}\n")
+        deadline = time.monotonic() + 180.0
+        while time.monotonic() < deadline:
             if proc.poll() is not None:
+                _cleanup_failed_server_start(proc, pid_path, key_path)
                 die(f"Granite llama-server exited early (code {proc.returncode}); see {log_path}")
             if server_ready(timeout=1.5):
                 touch_last_used()
                 print("Granite llama-server ready", file=sys.stderr)
                 return
             time.sleep(0.5)
+        _cleanup_failed_server_start(proc, pid_path, key_path)
         die(f"Granite llama-server did not become ready within 180s; see {log_path}")
     finally:
         try:
@@ -171,12 +266,38 @@ def ensure_server() -> None:
 
 
 def to_wav16k_file(path: Path, dest: Path) -> Path:
-    afconvert = "/usr/bin/afconvert" if os.access("/usr/bin/afconvert", os.X_OK) else (shutil.which("afconvert") or "afconvert")
-    cmd = [afconvert, str(path.resolve()), str(dest.resolve()), "-f", "WAVE", "-d", "LEI16@16000", "-c", "1"]
-    proc = subprocess.run(cmd, capture_output=True)
-    if proc.returncode != 0:
-        die(f"afconvert failed: {proc.stderr.decode(errors='replace')}")
-    return dest
+    resolved_src = path.resolve()
+    resolved_dest = dest.resolve()
+    afconvert = "/usr/bin/afconvert" if os.access("/usr/bin/afconvert", os.X_OK) else (shutil.which("afconvert") or "")
+    af_err = ""
+    if afconvert and Path(afconvert).exists():
+        cmd = [afconvert, str(resolved_src), str(resolved_dest), "-f", "WAVE", "-d", "LEI16@16000", "-c", "1"]
+        proc = subprocess.run(cmd, capture_output=True, env=_child_env())
+        if proc.returncode == 0 and resolved_dest.is_file() and resolved_dest.stat().st_size > 44:
+            return resolved_dest
+        af_err = proc.stderr.decode(errors="replace").strip()
+
+    ffmpeg = None
+    for candidate in ("/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"):
+        if Path(candidate).exists():
+            ffmpeg = candidate
+            break
+    if ffmpeg is None:
+        ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg:
+        cmd = [
+            ffmpeg, "-nostdin", "-y", "-loglevel", "error",
+            "-protocol_whitelist", "file",
+            "-i", f"file:{resolved_src}", "-ac", "1", "-ar", "16000", "-f", "wav", str(resolved_dest),
+        ]
+        proc = subprocess.run(cmd, capture_output=True, env=_child_env())
+        if proc.returncode == 0 and resolved_dest.is_file() and resolved_dest.stat().st_size > 44:
+            return resolved_dest
+        ff_err = proc.stderr.decode(errors="replace").strip()
+        die(f"Audio conversion failed (afconvert: {af_err}; ffmpeg: {ff_err})")
+
+    die(f"afconvert failed: {af_err or 'afconvert not found'}")
+    return resolved_dest
 
 
 def write_wav_chunk(src: Path, dest: Path, start_frame: int, end_frame: int) -> None:
@@ -219,22 +340,39 @@ def transcribe_wav_bytes(wav: bytes) -> str:
         with _LOOPBACK_OPENER.open(req, timeout=600) as r:
             payload = json.load(r)
     except urllib.error.HTTPError as e:
-        die(f"Granite llama-server HTTP {e.code}: {e.read().decode(errors='replace')}")
+        try:
+            detail = _redact_secret(e.read().decode(errors="replace"), server_key)
+        finally:
+            e.close()
+        die(f"Granite llama-server HTTP {e.code}: {detail}", secret=server_key)
     except Exception as e:
-        die(f"Granite llama-server request failed: {e}")
-    choice = payload["choices"][0]
+        die(f"Granite llama-server request failed: {_redact_secret(str(e), server_key)}", secret=server_key)
+    if not isinstance(payload, dict):
+        die("Granite llama-server returned a non-object JSON response.")
+    choices = payload.get("choices")
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        die("Granite llama-server response missing choices.")
+    choice = choices[0]
     if choice.get("finish_reason") == "length":
         print("WARNING: generation stopped at max_tokens; text may be truncated", file=sys.stderr)
-    return choice["message"]["content"].strip()
+    message = choice.get("message")
+    if not isinstance(message, dict):
+        die("Granite llama-server response choice missing message.")
+    return str(message.get("content") or "").strip()
 
 
 def main() -> int:
     if len(sys.argv) < 2:
         die("Usage: transcribe-granite-english <audio-file> [output-text-file]", 2)
     audio = Path(sys.argv[1]).expanduser().resolve()
-    if not audio.exists():
+    if not audio.is_file():
         die(f"Audio not found: {audio}")
-    out = Path(sys.argv[2]).expanduser().resolve() if len(sys.argv) >= 3 else audio.with_name(audio.stem + ".granite-english.txt")
+    if len(sys.argv) >= 3:
+        out = Path(os.path.abspath(os.path.expanduser(sys.argv[2])))
+    else:
+        out = audio.with_name(audio.stem + ".granite-english.txt")
+    if out.is_symlink():
+        die(f"Refusing to write output to a symlink: {out}")
 
     ensure_server()
     with tempfile.TemporaryDirectory(prefix="granite-asr-") as tmp:
@@ -243,8 +381,10 @@ def main() -> int:
         to_wav16k_file(audio, wav_path)
         with wave.open(str(wav_path), "rb") as w:
             rate, frames = w.getframerate(), w.getnframes()
-        chunk_frames = int(CHUNK_SECONDS * rate)
-        ranges = [(s, min(frames, s + chunk_frames)) for s in range(0, max(frames, 1), chunk_frames)]
+        if rate <= 0:
+            die("Invalid WAV sample rate.")
+        chunk_frames = max(1, int(CHUNK_SECONDS * rate))
+        ranges = [(s, min(frames, s + chunk_frames)) for s in range(0, frames, chunk_frames)] if frames > 0 else []
         print(f"duration={frames / float(rate):.2f}s chunks={len(ranges)}", file=sys.stderr)
         parts: list[str] = []
         for i, (start, end) in enumerate(ranges):

@@ -228,6 +228,40 @@ class HoverAwareButton: NSButton {
         }
     }
 
+    override var isHidden: Bool {
+        didSet {
+            if isHidden {
+                setPointerHovered(false)
+            } else {
+                refreshPointerHoverFromMouseLocation()
+            }
+        }
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        setPointerHovered(false)
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        refreshPointerHoverFromMouseLocation()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil {
+            setPointerHovered(false)
+        } else {
+            refreshPointerHoverFromMouseLocation()
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        pointerHoverDidChange()
+    }
+
     func setPointerHovered(_ hovered: Bool) {
         guard isPointerHovered != hovered else { return }
         isPointerHovered = hovered
@@ -246,12 +280,10 @@ class HoverAwareButton: NSButton {
         if (layer?.cornerRadius ?? 0) == 0 {
             layer?.cornerRadius = 6
         }
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            if isPointerHovered && isEnabled {
-                layer?.backgroundColor = MainWindowTheme.bgChipActive.cgColor
-            } else {
-                layer?.backgroundColor = NSColor.clear.cgColor
-            }
+        if isPointerHovered && isEnabled {
+            layer?.backgroundColor = MainWindowTheme.resolvedCGColor(MainWindowTheme.bgChipActive, for: self)
+        } else {
+            layer?.backgroundColor = NSColor.clear.cgColor
         }
     }
 
@@ -317,6 +349,35 @@ class HoverAwarePopUpButton: NSPopUpButton {
         }
     }
 
+    override var isHidden: Bool {
+        didSet {
+            if isHidden {
+                setPointerHovered(false)
+            } else {
+                refreshPointerHoverFromMouseLocation()
+            }
+        }
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        setPointerHovered(false)
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        refreshPointerHoverFromMouseLocation()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil {
+            setPointerHovered(false)
+        } else {
+            refreshPointerHoverFromMouseLocation()
+        }
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         pointerHoverDidChange()
@@ -379,6 +440,18 @@ class HoverAwarePopUpButton: NSPopUpButton {
 // MARK: - Window Frame Helper
 
 enum WindowFrameHelper {
+    private static func finite(_ value: CGFloat, fallback: CGFloat = 0) -> CGFloat {
+        value.isFinite ? value : fallback
+    }
+
+    private static func sanitizedVisibleFrame(_ visibleFrame: NSRect) -> NSRect {
+        let x = finite(visibleFrame.origin.x, fallback: 0)
+        let y = finite(visibleFrame.origin.y, fallback: 0)
+        let width = max(0, finite(visibleFrame.size.width, fallback: 1440))
+        let height = max(0, finite(visibleFrame.size.height, fallback: 900))
+        return NSRect(x: x, y: y, width: width, height: height)
+    }
+
     static func clampedFrameForDrawerToggle(
         currentFrame: NSRect,
         opening: Bool,
@@ -386,24 +459,32 @@ enum WindowFrameHelper {
         minCanvasWidth: CGFloat,
         visibleFrame: NSRect
     ) -> NSRect {
-        let topY = currentFrame.maxY
-        let newHeight = min(max(currentFrame.height, 0), visibleFrame.height)
+        let visible = sanitizedVisibleFrame(visibleFrame)
+        let safeDrawerWidth = max(0, finite(drawerWidth, fallback: 0))
+        let safeMinCanvas = max(0, finite(minCanvasWidth, fallback: 0))
+        let curX = finite(currentFrame.origin.x, fallback: visible.minX)
+        let curY = finite(currentFrame.origin.y, fallback: visible.minY)
+        let curW = max(0, finite(currentFrame.size.width, fallback: visible.width))
+        let curH = max(0, finite(currentFrame.size.height, fallback: visible.height))
 
-        let delta = opening ? drawerWidth : -drawerWidth
-        let rawWidth = currentFrame.width + delta
+        let topY = finite(curY + curH, fallback: visible.maxY)
+        let newHeight = min(max(curH, 0), visible.height)
+
+        let delta = opening ? safeDrawerWidth : -safeDrawerWidth
+        let rawWidth = curW + delta
         let minAllowedWidth = opening
-            ? min(visibleFrame.width, minCanvasWidth + drawerWidth)
-            : min(visibleFrame.width, minCanvasWidth)
-        let newWidth = min(max(rawWidth, minAllowedWidth), visibleFrame.width)
+            ? min(visible.width, safeMinCanvas + safeDrawerWidth)
+            : min(visible.width, safeMinCanvas)
+        let newWidth = min(max(rawWidth, minAllowedWidth), visible.width)
 
-        var newX = currentFrame.origin.x
-        if newX + newWidth > visibleFrame.maxX {
-            newX = visibleFrame.maxX - newWidth
+        var newX = curX
+        if !newX.isFinite || newX + newWidth > visible.maxX {
+            newX = visible.maxX - newWidth
         }
-        newX = max(visibleFrame.minX, min(newX, visibleFrame.maxX - newWidth))
+        newX = max(visible.minX, min(newX, visible.maxX - newWidth))
 
         var newY = topY - newHeight
-        newY = max(visibleFrame.minY, min(newY, visibleFrame.maxY - newHeight))
+        newY = max(visible.minY, min(newY, visible.maxY - newHeight))
 
         return NSRect(x: newX, y: newY, width: newWidth, height: newHeight)
     }
@@ -415,9 +496,14 @@ enum WindowFrameHelper {
         minDrawerWidth: CGFloat,
         maxDrawerWidth: CGFloat
     ) -> CGFloat {
-        let available = max(minDrawerWidth, windowWidth - minCanvasWidth)
-        let upperBound = min(maxDrawerWidth, available)
-        return min(max(proposed, minDrawerWidth), upperBound)
+        let safeMinDrawer = max(0, finite(minDrawerWidth, fallback: 0))
+        let safeMaxDrawer = max(safeMinDrawer, finite(maxDrawerWidth, fallback: safeMinDrawer))
+        let safeProposed = finite(proposed, fallback: safeMinDrawer)
+        let safeWindowWidth = max(0, finite(windowWidth, fallback: 0))
+        let safeMinCanvas = max(0, finite(minCanvasWidth, fallback: 0))
+        let available = max(safeMinDrawer, safeWindowWidth - safeMinCanvas)
+        let upperBound = min(safeMaxDrawer, available)
+        return min(max(safeProposed, safeMinDrawer), upperBound)
     }
 
     static func clampedFrameForSideToggle(
@@ -429,22 +515,32 @@ enum WindowFrameHelper {
         visibleFrame: NSRect,
         anchorRightEdge: Bool = false
     ) -> NSRect {
-        let topY = currentFrame.maxY
-        let newHeight = min(max(currentFrame.height, 0), visibleFrame.height)
+        let visible = sanitizedVisibleFrame(visibleFrame)
+        let safePaneWidth = max(0, finite(paneWidth, fallback: 0))
+        let safeOtherWidth = max(0, finite(otherOpenPaneWidth, fallback: 0))
+        let safeMinCanvas = max(0, finite(minCanvasWidth, fallback: 0))
+        let curX = finite(currentFrame.origin.x, fallback: visible.minX)
+        let curY = finite(currentFrame.origin.y, fallback: visible.minY)
+        let curW = max(0, finite(currentFrame.size.width, fallback: visible.width))
+        let curH = max(0, finite(currentFrame.size.height, fallback: visible.height))
 
-        let delta = opening ? paneWidth : -paneWidth
-        let rawWidth = currentFrame.width + delta
+        let topY = finite(curY + curH, fallback: visible.maxY)
+        let curMaxX = finite(curX + curW, fallback: visible.maxX)
+        let newHeight = min(max(curH, 0), visible.height)
+
+        let delta = opening ? safePaneWidth : -safePaneWidth
+        let rawWidth = curW + delta
         let minAllowedWidth = min(
-            visibleFrame.width,
-            minCanvasWidth + otherOpenPaneWidth + (opening ? paneWidth : 0)
+            visible.width,
+            safeMinCanvas + safeOtherWidth + (opening ? safePaneWidth : 0)
         )
-        let newWidth = min(max(rawWidth, minAllowedWidth), visibleFrame.width)
+        let newWidth = min(max(rawWidth, minAllowedWidth), visible.width)
 
-        var newX = anchorRightEdge ? (currentFrame.maxX - newWidth) : currentFrame.origin.x
-        newX = max(visibleFrame.minX, min(newX, visibleFrame.maxX - newWidth))
+        var newX = anchorRightEdge ? (curMaxX - newWidth) : curX
+        newX = max(visible.minX, min(newX, visible.maxX - newWidth))
 
         var newY = topY - newHeight
-        newY = max(visibleFrame.minY, min(newY, visibleFrame.maxY - newHeight))
+        newY = max(visible.minY, min(newY, visible.maxY - newHeight))
 
         return NSRect(x: newX, y: newY, width: newWidth, height: newHeight)
     }
@@ -457,9 +553,15 @@ enum WindowFrameHelper {
         minPaneWidth: CGFloat,
         maxPaneWidth: CGFloat
     ) -> CGFloat {
-        let available = max(minPaneWidth, windowWidth - minCanvasWidth - otherOpenPaneWidth)
-        let upperBound = min(maxPaneWidth, available)
-        return min(max(proposed, minPaneWidth), upperBound)
+        let safeMinPane = max(0, finite(minPaneWidth, fallback: 0))
+        let safeMaxPane = max(safeMinPane, finite(maxPaneWidth, fallback: safeMinPane))
+        let safeProposed = finite(proposed, fallback: safeMinPane)
+        let safeWindowWidth = max(0, finite(windowWidth, fallback: 0))
+        let safeOtherWidth = max(0, finite(otherOpenPaneWidth, fallback: 0))
+        let safeMinCanvas = max(0, finite(minCanvasWidth, fallback: 0))
+        let available = max(safeMinPane, safeWindowWidth - safeMinCanvas - safeOtherWidth)
+        let upperBound = min(safeMaxPane, available)
+        return min(max(safeProposed, safeMinPane), upperBound)
     }
 }
 
@@ -526,6 +628,10 @@ final class LiveWaveformView: NSView {
     }
 
     func updateLevel(_ normalized: CGFloat) {
+        guard normalized.isFinite else {
+            setFlatBars()
+            return
+        }
         let clamped = min(max(normalized, 0), 1)
         lastLevel = clamped
 
@@ -535,6 +641,9 @@ final class LiveWaveformView: NSView {
         }
 
         phase += 0.42
+        if phase > .pi * 200 {
+            phase.formRemainder(dividingBy: .pi * 2)
+        }
         let center = Double(Self.barCount - 1) / 2.0
         var heights: [CGFloat] = []
         heights.reserveCapacity(Self.barCount)
@@ -766,11 +875,14 @@ private final class PillActionButton: HoverAwareButton {
 
     private func makeDotImage(color: NSColor, diameter: CGFloat) -> NSImage {
         let size = NSSize(width: diameter, height: diameter)
-        let image = NSImage(size: size)
-        image.lockFocus()
-        color.setFill()
-        NSBezierPath(ovalIn: NSRect(origin: .zero, size: size)).fill()
-        image.unlockFocus()
+        let appearance = effectiveAppearance
+        let image = NSImage(size: size, flipped: false) { rect in
+            appearance.performAsCurrentDrawingAppearance {
+                color.setFill()
+                NSBezierPath(ovalIn: rect).fill()
+            }
+            return true
+        }
         image.isTemplate = false
         return image
     }
@@ -1988,6 +2100,7 @@ final class TranscriptDrawerView: NSView {
     private var titleTrailingToEngineConstraint: NSLayoutConstraint!
     private var titleTrailingToCopyConstraint: NSLayoutConstraint!
     private var usesStackedHeader = false
+    private var usesWrappedRetranscribeActions = false
     private let liveDotViewImpl = DynamicCircleDotView(diameter: 7, color: .tertiaryLabelColor)
     var liveDotView: NSView { liveDotViewImpl }
     private let titleLabel = NSTextField(labelWithString: L10n.tr("transcript.live_title"))
@@ -1999,7 +2112,9 @@ final class TranscriptDrawerView: NSView {
         let needed = titleLabel.intrinsicContentSize.width
         return needed <= 1 || titleLabel.frame.width + 0.5 >= min(needed, 72)
     }
+    private let engineContainer = NSStackView()
     private let engineStack = NSStackView()
+    private let retranscribeActionsRow = NSStackView()
     private weak var languagePopup: NSView?
     private weak var modelPopup: NSView?
     let engineInUseLabel = NSTextField(labelWithString: "")
@@ -2067,6 +2182,10 @@ final class TranscriptDrawerView: NSView {
         wantsLayer = true
         updateBackgroundColor()
 
+        // Allow drawer to compress down to its subview constraints/minWidth without intrinsic preferredWidth forcing fittingSize >= 392.
+        setContentHuggingPriority(.init(1), for: .horizontal)
+        setContentCompressionResistancePriority(.init(1), for: .horizontal)
+
         // Left hairline divider
         leftBorderView.wantsLayer = true
         leftBorderView.translatesAutoresizingMaskIntoConstraints = false
@@ -2079,7 +2198,7 @@ final class TranscriptDrawerView: NSView {
         titleLabel.font = .systemFont(ofSize: 12.5, weight: .semibold)
         titleLabel.textColor = .labelColor
         titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        titleLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
         titleLabel.setContentHuggingPriority(.required, for: .horizontal)
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
 
@@ -2104,25 +2223,42 @@ final class TranscriptDrawerView: NSView {
         headerView.addSubview(titleLabel)
         headerView.addSubview(copyButton)
 
+        engineContainer.orientation = .vertical
+        engineContainer.alignment = .leading
+        engineContainer.spacing = 6
+        engineContainer.translatesAutoresizingMaskIntoConstraints = false
+        engineContainer.setContentCompressionResistancePriority(.init(40), for: .horizontal)
+        engineContainer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        headerView.addSubview(engineContainer)
+
         engineStack.orientation = .horizontal
         engineStack.alignment = .centerY
         engineStack.spacing = 6
         engineStack.translatesAutoresizingMaskIntoConstraints = false
-        headerView.addSubview(engineStack)
+
+        retranscribeActionsRow.orientation = .horizontal
+        retranscribeActionsRow.alignment = .centerY
+        retranscribeActionsRow.spacing = 6
+        retranscribeActionsRow.translatesAutoresizingMaskIntoConstraints = false
+        retranscribeActionsRow.isHidden = true
+
+        engineContainer.addArrangedSubview(engineStack)
+        engineContainer.addArrangedSubview(retranscribeActionsRow)
+        engineStack.widthAnchor.constraint(equalTo: engineContainer.widthAnchor).isActive = true
 
         engineInUseLabel.font = .systemFont(ofSize: 11, weight: .medium)
         engineInUseLabel.textColor = .secondaryLabelColor
         engineInUseLabel.lineBreakMode = .byTruncatingTail
-        engineInUseLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        engineInUseLabel.setContentCompressionResistancePriority(.init(40), for: .horizontal)
         engineInUseLabel.isHidden = true
 
         modelUsedLabel.font = .systemFont(ofSize: 11, weight: .medium)
         modelUsedLabel.textColor = .secondaryLabelColor
         modelUsedLabel.lineBreakMode = .byTruncatingTail
-        modelUsedLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        modelUsedLabel.setContentCompressionResistancePriority(.init(40), for: .horizontal)
         modelUsedLabel.isHidden = true
 
-        engineStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        engineStack.setContentCompressionResistancePriority(.init(40), for: .horizontal)
         engineStack.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
         configureHeaderChip(retranscribeButton, title: L10n.tr("transcript.retranscribe"), action: #selector(handleRetranscribeClicked))
@@ -2238,13 +2374,13 @@ final class TranscriptDrawerView: NSView {
         titleTopConstraint = titleLabel.centerYAnchor.constraint(equalTo: liveDotView.centerYAnchor)
         copyCenterYConstraint = copyButton.centerYAnchor.constraint(equalTo: liveDotView.centerYAnchor)
         copyTopConstraint = copyButton.centerYAnchor.constraint(equalTo: liveDotView.centerYAnchor)
-        engineCenterYConstraint = engineStack.centerYAnchor.constraint(equalTo: headerView.centerYAnchor)
-        engineTopConstraint = engineStack.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 6)
-        engineLeadingToTitleConstraint = engineStack.leadingAnchor.constraint(greaterThanOrEqualTo: titleLabel.trailingAnchor, constant: 8)
-        engineLeadingToHeaderConstraint = engineStack.leadingAnchor.constraint(equalTo: headerView.leadingAnchor, constant: 14)
-        engineTrailingToCopyConstraint = engineStack.trailingAnchor.constraint(equalTo: copyButton.leadingAnchor, constant: -6)
-        engineTrailingToHeaderConstraint = engineStack.trailingAnchor.constraint(equalTo: headerView.trailingAnchor, constant: -10)
-        titleTrailingToEngineConstraint = titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: engineStack.leadingAnchor, constant: -8)
+        engineCenterYConstraint = engineContainer.centerYAnchor.constraint(equalTo: headerView.centerYAnchor)
+        engineTopConstraint = engineContainer.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 6)
+        engineLeadingToTitleConstraint = engineContainer.leadingAnchor.constraint(greaterThanOrEqualTo: titleLabel.trailingAnchor, constant: 8)
+        engineLeadingToHeaderConstraint = engineContainer.leadingAnchor.constraint(equalTo: headerView.leadingAnchor, constant: 14)
+        engineTrailingToCopyConstraint = engineContainer.trailingAnchor.constraint(equalTo: copyButton.leadingAnchor, constant: -6)
+        engineTrailingToHeaderConstraint = engineContainer.trailingAnchor.constraint(equalTo: headerView.trailingAnchor, constant: -10)
+        titleTrailingToEngineConstraint = titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: engineContainer.leadingAnchor, constant: -8)
         titleTrailingToCopyConstraint = titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: copyButton.leadingAnchor, constant: -8)
         NSLayoutConstraint.activate([
             headerHeightConstraint,
@@ -2276,21 +2412,79 @@ final class TranscriptDrawerView: NSView {
 
     private func updateHeaderLayoutForWidth() {
         let shouldStack = bounds.width > 0 && bounds.width < 520
+        let availableEngineWidth = bounds.width - 1 - 14 - 10
+        let confirmW = ceil(confirmRetranscribeButton.intrinsicContentSize.width)
+        let cancelW = ceil(cancelRetranscribeButton.intrinsicContentSize.width)
+        let neededSingleRowWidth = 56 + 6 + 56 + 6 + confirmW + 6 + cancelW
+        let shouldWrapRetranscribe = isChoosingRetranscribe
+            && bounds.width > 0
+            && availableEngineWidth < neededSingleRowWidth
+
+        if shouldWrapRetranscribe != usesWrappedRetranscribeActions {
+            usesWrappedRetranscribeActions = shouldWrapRetranscribe
+            applyRetranscribeActionPlacement(wrapped: shouldWrapRetranscribe)
+        }
+
+        headerHeightConstraint.constant = shouldWrapRetranscribe ? 94 : (shouldStack ? 68 : 40)
+
         guard shouldStack != usesStackedHeader else { return }
         usesStackedHeader = shouldStack
-        headerHeightConstraint.constant = shouldStack ? 68 : 40
-        liveDotCenterYConstraint.isActive = !shouldStack
-        liveDotTopConstraint.isActive = shouldStack
-        titleCenterYConstraint.isActive = true
-        copyCenterYConstraint.isActive = true
-        engineCenterYConstraint.isActive = !shouldStack
-        engineTopConstraint.isActive = shouldStack
-        engineLeadingToTitleConstraint.isActive = !shouldStack
-        engineLeadingToHeaderConstraint.isActive = shouldStack
-        engineTrailingToCopyConstraint.isActive = !shouldStack
-        engineTrailingToHeaderConstraint.isActive = shouldStack
-        titleTrailingToEngineConstraint.isActive = !shouldStack
-        titleTrailingToCopyConstraint.isActive = shouldStack
+        if shouldStack {
+            liveDotCenterYConstraint.isActive = false
+            engineCenterYConstraint.isActive = false
+            engineLeadingToTitleConstraint.isActive = false
+            engineTrailingToCopyConstraint.isActive = false
+            titleTrailingToEngineConstraint.isActive = false
+
+            liveDotTopConstraint.isActive = true
+            titleCenterYConstraint.isActive = true
+            copyCenterYConstraint.isActive = true
+            engineTopConstraint.isActive = true
+            engineLeadingToHeaderConstraint.isActive = true
+            engineTrailingToHeaderConstraint.isActive = true
+            titleTrailingToCopyConstraint.isActive = true
+        } else {
+            liveDotTopConstraint.isActive = false
+            engineTopConstraint.isActive = false
+            engineLeadingToHeaderConstraint.isActive = false
+            engineTrailingToHeaderConstraint.isActive = false
+            titleTrailingToCopyConstraint.isActive = false
+
+            liveDotCenterYConstraint.isActive = true
+            titleCenterYConstraint.isActive = true
+            copyCenterYConstraint.isActive = true
+            engineCenterYConstraint.isActive = true
+            engineLeadingToTitleConstraint.isActive = true
+            engineTrailingToCopyConstraint.isActive = true
+            titleTrailingToEngineConstraint.isActive = true
+        }
+    }
+
+    private func applyRetranscribeActionPlacement(wrapped: Bool) {
+        let buttons = [confirmRetranscribeButton, cancelRetranscribeButton]
+        if wrapped {
+            for btn in buttons {
+                if btn.superview === engineStack {
+                    engineStack.removeArrangedSubview(btn)
+                    btn.removeFromSuperview()
+                }
+                if btn.superview !== retranscribeActionsRow {
+                    retranscribeActionsRow.addArrangedSubview(btn)
+                }
+            }
+            retranscribeActionsRow.isHidden = !isChoosingRetranscribe
+        } else {
+            for btn in buttons {
+                if btn.superview === retranscribeActionsRow {
+                    retranscribeActionsRow.removeArrangedSubview(btn)
+                    btn.removeFromSuperview()
+                }
+                if btn.superview !== engineStack {
+                    engineStack.addArrangedSubview(btn)
+                }
+            }
+            retranscribeActionsRow.isHidden = true
+        }
     }
 
     @objc private func handleAppLanguageDidChange() {
@@ -2311,6 +2505,9 @@ final class TranscriptDrawerView: NSView {
         cancelRetranscribeButton.setAccessibilityLabel(L10n.tr("common.cancel"))
         updateHeaderIndicator()
         updateFloatingPillVisibility()
+        if bounds.width > 0 {
+            updateHeaderLayoutForWidth()
+        }
     }
 
     func installEngineControls(languagePopup: NSView, modelPopup: NSView) {
@@ -2318,8 +2515,16 @@ final class TranscriptDrawerView: NSView {
         self.modelPopup = modelPopup
         languagePopup.translatesAutoresizingMaskIntoConstraints = false
         modelPopup.translatesAutoresizingMaskIntoConstraints = false
-        languagePopup.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        modelPopup.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        languagePopup.setContentCompressionResistancePriority(.init(40), for: .horizontal)
+        modelPopup.setContentCompressionResistancePriority(.init(40), for: .horizontal)
+        languagePopup.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        modelPopup.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let langMinW = languagePopup.widthAnchor.constraint(greaterThanOrEqualToConstant: 56)
+        langMinW.priority = .defaultHigh
+        langMinW.isActive = true
+        let modelMinW = modelPopup.widthAnchor.constraint(greaterThanOrEqualToConstant: 56)
+        modelMinW.priority = .defaultHigh
+        modelMinW.isActive = true
         if languagePopup.superview !== engineStack {
             engineStack.insertArrangedSubview(languagePopup, at: 0)
         }
@@ -2396,6 +2601,14 @@ final class TranscriptDrawerView: NSView {
                 cancelRetranscribeButton.isHidden = true
             }
         }
+        if usesWrappedRetranscribeActions {
+            retranscribeActionsRow.isHidden = !isChoosingRetranscribe
+        } else {
+            retranscribeActionsRow.isHidden = true
+        }
+        if bounds.width > 0 {
+            updateHeaderLayoutForWidth()
+        }
     }
 
     @objc private func handleRetranscribeClicked() {
@@ -2443,6 +2656,8 @@ final class TranscriptDrawerView: NSView {
 
         if text != currentTranscript {
             currentTranscript = text
+            alignedWordTokens = nil
+            isAligningAudio = false
             rebuildCuesIfPossible()
             if playbackWordTokens.isEmpty && isHighlightActive {
                 isHighlightActive = false
@@ -2851,11 +3066,16 @@ final class TranscriptDrawerView: NSView {
     }
 
     private static func formatCompactTime(_ seconds: TimeInterval, total: TimeInterval) -> String {
-        let safe = seconds.isFinite ? max(0, Int(seconds.rounded(.towardZero))) : 0
+        let safe: Int
+        if seconds.isFinite && seconds > 0 {
+            safe = Int(min(seconds.rounded(.towardZero), Double(Int.max / 2)))
+        } else {
+            safe = 0
+        }
         let hours = safe / 3600
         let mins = (safe % 3600) / 60
         let secs = safe % 60
-        if total >= 3600 || hours > 0 {
+        if (total.isFinite && total >= 3600) || hours > 0 {
             return String(format: "%d:%02d:%02d", hours, mins, secs)
         }
         return String(format: "%02d:%02d", mins, secs)
@@ -2966,9 +3186,9 @@ final class TranscriptDrawerView: NSView {
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             let defaultConfig = NSImage.SymbolConfiguration(pointSize: 12, weight: .medium)
-            self.copyButton.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: "Copy transcript")?
+            self.copyButton.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: L10n.tr("transcript.copy_accessibility"))?
                 .withSymbolConfiguration(defaultConfig)
-            self.copyButton.contentTintColor = .secondaryLabelColor
+            self.copyButton.contentTintColor = self.copyButton.isPointerHovered ? .labelColor : .secondaryLabelColor
         }
         copyResetWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: work)

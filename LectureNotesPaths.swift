@@ -3,11 +3,20 @@ import Foundation
 enum LectureNotesPaths {
     static let rootEnvironmentKey = "LECTURE_NOTES_ROOT"
 
+    private static var fallbackExecutableURL: URL {
+        if let url = Bundle.main.executableURL {
+            return url
+        }
+        if let arg0 = CommandLine.arguments.first, !arg0.isEmpty {
+            return URL(fileURLWithPath: arg0)
+        }
+        return URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+    }
+
     static var projectRootURL: URL {
         resolveProjectRoot(
             environment: ProcessInfo.processInfo.environment,
-            executableURL: Bundle.main.executableURL
-                ?? URL(fileURLWithPath: CommandLine.arguments[0]),
+            executableURL: fallbackExecutableURL,
             bundleURL: Bundle.main.bundleURL,
             currentDirectoryURL: URL(
                 fileURLWithPath: FileManager.default.currentDirectoryPath,
@@ -20,8 +29,7 @@ enum LectureNotesPaths {
         resolveResourcesURL(
             bundleURL: Bundle.main.bundleURL,
             resourceURL: Bundle.main.resourceURL,
-            executableURL: Bundle.main.executableURL
-                ?? URL(fileURLWithPath: CommandLine.arguments[0]),
+            executableURL: fallbackExecutableURL,
             projectRootURL: projectRootURL
         )
     }
@@ -101,8 +109,7 @@ enum LectureNotesPaths {
     static var isBundledApp: Bool {
         isRunningInAppBundle(
             bundleURL: Bundle.main.bundleURL,
-            executableURL: Bundle.main.executableURL
-                ?? URL(fileURLWithPath: CommandLine.arguments[0])
+            executableURL: fallbackExecutableURL
         )
     }
 
@@ -178,6 +185,14 @@ enum LectureNotesPaths {
             return ""
         }
         let projectHelper = projectRootURL.appendingPathComponent(name)
+        let projectHelperIsSymlink = (try? projectHelper.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true
+        let projectHelperExists = fm.fileExists(atPath: projectHelper.path) || projectHelperIsSymlink
+        if projectHelperExists && !isContained(projectHelper, inside: projectRootURL) {
+            if fm.fileExists(atPath: bundled.path), isContained(bundled, inside: resourcesURL) {
+                return bundled.path
+            }
+            return ""
+        }
         if looksLikeCheckout(projectRootURL),
            fm.fileExists(atPath: projectHelper.path),
            isContained(projectHelper, inside: projectRootURL) {

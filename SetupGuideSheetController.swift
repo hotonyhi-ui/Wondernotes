@@ -216,6 +216,7 @@ final class SetupGuideSheetController: NSWindowController {
     private var languageChangeObserver: NSObjectProtocol?
     private var lastFeedbackMessage: String?
     private var contentContainer = NSView()
+    private var contentWidthConstraint: NSLayoutConstraint?
     private var permissionBadge: SetupGuideBadgeView?
     private var statusFeedbackLabel: NSTextField?
 
@@ -254,6 +255,9 @@ final class SetupGuideSheetController: NSWindowController {
 
         contentContainer.translatesAutoresizingMaskIntoConstraints = false
         window.contentView = contentContainer
+        let widthConstraint = contentContainer.widthAnchor.constraint(greaterThanOrEqualToConstant: 520)
+        widthConstraint.isActive = true
+        contentWidthConstraint = widthConstraint
         renderCurrentStep(feedbackMessage: nil)
 
         appActivationObserver = NotificationCenter.default.addObserver(
@@ -294,8 +298,9 @@ final class SetupGuideSheetController: NSWindowController {
     // MARK: - Actions & Testable Entry Points
 
     func triggerAllowAndOpenSettings() {
-        _ = permissionEnv.requestAccess()
-        permissionEnv.openSystemSettings()
+        if !permissionEnv.requestAccess() {
+            permissionEnv.openSystemSettings()
+        }
         refreshPermissionStatus(userInitiated: false)
     }
 
@@ -437,7 +442,6 @@ final class SetupGuideSheetController: NSWindowController {
             rootStack.trailingAnchor.constraint(equalTo: contentContainer.trailingAnchor, constant: -26),
             rootStack.topAnchor.constraint(equalTo: contentContainer.topAnchor, constant: 24),
             rootStack.bottomAnchor.constraint(lessThanOrEqualTo: contentContainer.bottomAnchor, constant: -22),
-            contentContainer.widthAnchor.constraint(equalToConstant: 520),
         ])
 
         switch currentStep {
@@ -447,7 +451,13 @@ final class SetupGuideSheetController: NSWindowController {
             buildNotesFolderStep(into: rootStack, permissionConfirmed: permissionConfirmed)
         }
 
-        window?.layoutIfNeeded()
+        if let window {
+            let fitting = contentContainer.fittingSize
+            let targetWidth = max(520, ceil(fitting.width))
+            let targetHeight = max(390, ceil(fitting.height))
+            window.setContentSize(NSSize(width: targetWidth, height: targetHeight))
+            window.layoutIfNeeded()
+        }
     }
 
     private func buildPermissionStep(into rootStack: NSStackView, feedbackMessage: String?) {
@@ -496,24 +506,27 @@ final class SetupGuideSheetController: NSWindowController {
         statusRow.spacing = 10
         statusRow.translatesAutoresizingMaskIntoConstraints = false
 
+        let subTitle: NSTextField
         if isWelcome {
-            let subTitle = NSTextField(labelWithString: L10n.tr("setup.allow_mac_audio"))
+            subTitle = NSTextField(labelWithString: L10n.tr("setup.allow_mac_audio"))
             subTitle.font = .systemFont(ofSize: 14, weight: .semibold)
             subTitle.textColor = .labelColor
-            statusRow.addArrangedSubview(subTitle)
         } else {
-            let subTitle = NSTextField(
+            subTitle = NSTextField(
                 labelWithString: showAlreadyGrantedState ? L10n.tr("setup.mac_audio_ready") : L10n.tr("setup.permission_required_before_recording")
             )
             subTitle.font = .systemFont(ofSize: 13.5, weight: .medium)
             subTitle.textColor = .secondaryLabelColor
-            statusRow.addArrangedSubview(subTitle)
         }
+        subTitle.lineBreakMode = .byTruncatingTail
+        subTitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        statusRow.addArrangedSubview(subTitle)
 
         let badge = makePermissionBadge(granted: isPermissionGranted)
         permissionBadge = badge
         statusRow.addArrangedSubview(badge)
         rootStack.addArrangedSubview(statusRow)
+        statusRow.widthAnchor.constraint(lessThanOrEqualTo: rootStack.widthAnchor).isActive = true
 
         // Plain-language explanation
         let bodyCopy = showAlreadyGrantedState
@@ -583,7 +596,8 @@ final class SetupGuideSheetController: NSWindowController {
 
         if showAlreadyGrantedState {
             let spacer = NSView()
-            spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+            spacer.setContentCompressionResistancePriority(.init(1), for: .horizontal)
             buttonRow.addArrangedSubview(spacer)
 
             let openBtn = makeButton(title: L10n.tr("settings.general.open_system_settings"), action: #selector(handleOpenSettingsOnlyClick))
@@ -599,7 +613,8 @@ final class SetupGuideSheetController: NSWindowController {
             buttonRow.addArrangedSubview(skipBtn)
 
             let spacer = NSView()
-            spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+            spacer.setContentCompressionResistancePriority(.init(1), for: .horizontal)
             buttonRow.addArrangedSubview(spacer)
 
             let checkBtn = makeButton(title: L10n.tr("setup.check_again"), action: #selector(handleCheckAgainClick))
@@ -613,7 +628,9 @@ final class SetupGuideSheetController: NSWindowController {
             buttonRow.addArrangedSubview(primaryBtn)
         }
 
-        rootStack.setCustomSpacing(18, after: rootStack.arrangedSubviews.last!)
+        if let lastView = rootStack.arrangedSubviews.last {
+            rootStack.setCustomSpacing(18, after: lastView)
+        }
         rootStack.addArrangedSubview(buttonRow)
         buttonRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
     }
@@ -752,6 +769,8 @@ final class SetupGuideSheetController: NSWindowController {
         button.bezelStyle = .rounded
         button.controlSize = .regular
         button.translatesAutoresizingMaskIntoConstraints = false
+        button.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        button.setContentCompressionResistancePriority(.required, for: .horizontal)
         if isPrimary {
             button.keyEquivalent = "\r"
         }

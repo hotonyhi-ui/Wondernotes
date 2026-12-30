@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import shlex
@@ -27,7 +28,7 @@ _LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def _is_safe_path_component(name: str) -> bool:
-    if not name or name.strip() != name or name in (".", ".."):
+    if not name or name.strip() != name or name in (".", "..") or name.startswith("."):
         return False
     if "/" in name or "\\" in name or "\x00" in name:
         return False
@@ -116,7 +117,11 @@ def load_catalog(
         seen_paths.add(resolved_custom)
         try:
             custom_data = json.loads(custom_path.read_text(encoding="utf-8"))
+            if not isinstance(custom_data, dict):
+                continue
             for model in custom_data.get("models", []):
+                if not isinstance(model, dict):
+                    continue
                 mid = model.get("id")
                 if mid and mid not in existing_ids:
                     data.setdefault("models", []).append(model)
@@ -156,16 +161,22 @@ def build_servers(
         model_dir_name = str(model.get("modelDir") or model["id"])
         if not _is_safe_path_component(model_dir_name):
             continue
-        model_dir = (models_root / model_dir_name).resolve()
-        if model_dir == models_root or not model_dir.is_relative_to(models_root):
-            continue
+        model_dir = models_root / model_dir_name
+        if not model_dir.is_symlink():
+            resolved_dir = model_dir.resolve()
+            if resolved_dir == models_root or not resolved_dir.is_relative_to(models_root):
+                continue
+            model_dir = resolved_dir
         runtime = model.get("runtime") or ""
         if runtime == "whisper_server":
             pidfile = "whisper-server.pid"
+            binary_name = "whisper-server"
         elif runtime == "nemo_speech":
             pidfile = "nemo-speech.pid"
+            binary_name = "nemo-speech"
         else:
             pidfile = "llama-server.pid"
+            binary_name = "llama-server"
         files = model.get("files") or []
         servers[server_key] = {
             "server_key": server_key,
@@ -174,6 +185,7 @@ def build_servers(
             "port": port_int,
             "dir": model_dir,
             "pidfile": pidfile,
+            "binary_name": binary_name,
             "last_used": ".last-used",
             "files": files,
         }
@@ -194,6 +206,8 @@ def resolve_server_key(target: str, servers: dict[str, dict[str, Any]]) -> str |
 
 def is_model_installed(cfg: dict[str, Any]) -> bool:
     model_dir: Path = cfg["dir"]
+    if model_dir.is_symlink() or not model_dir.is_dir():
+        return False
     files = cfg.get("files") or []
     if not files:
         return False
@@ -209,12 +223,28 @@ def is_model_installed(cfg: dict[str, Any]) -> bool:
     return True
 
 
+def _is_zombie(pid: int) -> bool:
+    try:
+        proc = subprocess.run(
+            [_ps_bin(), "-p", str(pid), "-o", "stat="],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+        )
+    except Exception:
+        return False
+    if proc.returncode != 0:
+        return False
+    stat = proc.stdout.strip()
+    return bool(stat) and stat.lstrip().startswith("Z")
+
+
 def _pid_alive(pid: int) -> bool:
     try:
         os.kill(pid, 0)
-        return True
     except OSError:
         return False
+    return not _is_zombie(pid)
 
 
 def _ps_args(pid: int) -> str | None:
@@ -233,6 +263,22 @@ def _ps_args(pid: int) -> str | None:
     return args if args else None
 
 
+def _ps_comm(pid: int) -> str | None:
+    try:
+        proc = subprocess.run(
+            [_ps_bin(), "-p", str(pid), "-o", "comm="],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+        )
+    except Exception:
+        return None
+    if proc.returncode != 0:
+        return None
+    comm = proc.stdout.strip()
+    return comm if comm else None
+
+
 def _executable_name_from_ps_args(args: str) -> str:
     """Return the server binary name from unquoted `ps` args.
 
@@ -240,8 +286,21 @@ def _executable_name_from_ps_args(args: str) -> str:
     `~/Library/Application Support/...`.
     """
     text = args.strip()
-    for name in MANAGED_BINARIES:
-        if re.match(rf"^(?:.*[/\\])?{re.escape(name)}(?:\s|$)", text):
+    if not text:
+        return ""
+    names_alt = "|".join(re.escape(name) for name in MANAGED_BINARIES)
+    bare_match = re.match(rf"^({names_alt})(?:\s|$)", text)
+    if bare_match:
+        return bare_match.group(1)
+    # Match an executable path starting at argv[0], allowing spaces inside directory names
+    # (e.g. "Application Support") while rejecting spaces that start new arguments.
+    path_match = re.match(rf"^((?:[/~]|(?:\.\.?/))[^\x00]*?)[/\\]({names_alt})(?:\s|$)", text)
+    if path_match:
+        prefix, name = path_match.group(1), path_match.group(2)
+        if not re.search(r"\s+[/\\\-'\"]", prefix):
+            first_tok = text.split(None, 1)[0]
+            if first_tok != f"{prefix}/{name}" and os.path.isfile(first_tok) and os.access(first_tok, os.X_OK):
+                return Path(first_tok).name
             return name
     try:
         argv = shlex.split(text)
@@ -254,10 +313,24 @@ def _ps_args_have_port(args: str, port: int) -> bool:
     return re.search(rf"(?:^|\s)--port(?:\s+|=){int(port)}(?:\s|$)", args) is not None
 
 
-def _is_managed_server_args(args: str | None, expected_port: int | None = None) -> bool:
+def _is_managed_server_args(
+    args: str | None,
+    expected_port: int | None = None,
+    expected_binary: str | None = None,
+    comm: str | None = None,
+) -> bool:
     if not args:
         return False
-    if _executable_name_from_ps_args(args) not in MANAGED_BINARIES:
+    if comm is not None and comm.strip():
+        comm_name = Path(comm.strip()).name
+        if comm_name not in MANAGED_BINARIES:
+            return False
+        if expected_binary is not None and comm_name != expected_binary:
+            return False
+    exe_name = _executable_name_from_ps_args(args)
+    if exe_name not in MANAGED_BINARIES:
+        return False
+    if expected_binary is not None and exe_name != expected_binary:
         return False
     if expected_port is not None:
         return _ps_args_have_port(args, expected_port)
@@ -294,26 +367,30 @@ def rss_mb(pid: int) -> float:
 def read_last_used(path: Path) -> float | None:
     """Parse float timestamp from path if it exists and is valid."""
     try:
-        if not path.is_file():
+        if path.is_symlink() or not path.is_file():
             return None
-        return float(path.read_text(encoding="utf-8").strip())
+        val = float(path.read_text(encoding="utf-8").strip())
+        return val if math.isfinite(val) else None
     except Exception:
         return None
 
 
 def find_server_pid(cfg: dict[str, Any]) -> int | None:
     """Locate the running managed server PID via pidfile or listening port fallback."""
-    pid_path: Path = cfg["dir"] / cfg["pidfile"]
+    model_dir: Path = cfg["dir"]
+    pid_path: Path = model_dir / cfg["pidfile"]
     port: int = cfg["port"]
+    expected_binary: str | None = cfg.get("binary_name")
 
-    if pid_path.is_file():
+    if not model_dir.is_symlink() and pid_path.is_file() and not pid_path.is_symlink():
         try:
             pid = int(pid_path.read_text(encoding="utf-8").strip())
         except Exception:
             pid = None
         if pid is not None and pid > 0 and _pid_alive(pid):
             args = _ps_args(pid)
-            if _is_managed_server_args(args, expected_port=port) or (_is_managed_server_args(args) and health_ok(port)):
+            comm = _ps_comm(pid)
+            if _is_managed_server_args(args, expected_port=port, expected_binary=expected_binary, comm=comm):
                 return pid
 
     try:
@@ -332,8 +409,11 @@ def find_server_pid(cfg: dict[str, Any]) -> int | None:
                     cand_pid = int(line)
                 except ValueError:
                     continue
+                if cand_pid <= 0 or _is_zombie(cand_pid):
+                    continue
                 args = _ps_args(cand_pid)
-                if _is_managed_server_args(args):
+                comm = _ps_comm(cand_pid)
+                if _is_managed_server_args(args, expected_binary=expected_binary, comm=comm):
                     return cand_pid
     except Exception:
         pass
@@ -341,36 +421,50 @@ def find_server_pid(cfg: dict[str, Any]) -> int | None:
     return None
 
 
+def _args_match_cfg(args: str | None, cfg: dict[str, Any], comm: str | None = None) -> bool:
+    expected_binary: str | None = cfg.get("binary_name")
+    if not _is_managed_server_args(args, expected_binary=expected_binary, comm=comm):
+        return False
+    port = cfg.get("port")
+    if port is not None and args and re.search(r"(?:^|\s)--port(?:\s+|=)\d+", args):
+        return _ps_args_have_port(args, int(port))
+    return True
+
+
 def _stop_server_cfg(cfg: dict[str, Any]) -> str | None:
-    pid_path: Path = cfg["dir"] / cfg["pidfile"]
+    model_dir: Path = cfg["dir"]
+    pid_path: Path = model_dir / cfg["pidfile"]
     pid = find_server_pid(cfg)
     label: str | None = None
 
     if pid is not None:
         args = _ps_args(pid)
-        if _is_managed_server_args(args):
+        comm = _ps_comm(pid)
+        if _args_match_cfg(args, cfg, comm=comm):
             try:
                 os.kill(pid, signal.SIGTERM)
-            except ProcessLookupError:
+            except OSError:
                 pass
             deadline = time.monotonic() + 5.0
             while time.monotonic() < deadline and _pid_alive(pid):
                 time.sleep(0.2)
             if _pid_alive(pid):
                 args_still = _ps_args(pid)
-                if _is_managed_server_args(args_still):
+                comm_still = _ps_comm(pid)
+                if _args_match_cfg(args_still, cfg, comm=comm_still):
                     try:
                         os.kill(pid, signal.SIGKILL)
-                    except ProcessLookupError:
+                    except OSError:
                         pass
             label = f"{cfg['name']} ({cfg['server_key']}, pid {pid})"
 
     try:
-        if not pid_path.is_symlink():
-            pid_path.unlink(missing_ok=True)
-        key_path = cfg["dir"] / ".llama-server.key"
-        if not key_path.is_symlink():
-            key_path.unlink(missing_ok=True)
+        if not model_dir.is_symlink():
+            if not pid_path.is_symlink():
+                pid_path.unlink(missing_ok=True)
+            key_path = model_dir / ".llama-server.key"
+            if not key_path.is_symlink():
+                key_path.unlink(missing_ok=True)
     except OSError:
         pass
 
@@ -384,7 +478,7 @@ def status_report(servers: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any
         port = cfg["port"]
         running = (pid is not None) or health_ok(port)
         mem = round(rss_mb(pid), 1) if pid is not None else 0.0
-        last_used = read_last_used(cfg["dir"] / cfg["last_used"])
+        last_used = None if cfg["dir"].is_symlink() else read_last_used(cfg["dir"] / cfg["last_used"])
         report[key] = {
             "model_id": cfg["model_id"],
             "name": cfg["name"],

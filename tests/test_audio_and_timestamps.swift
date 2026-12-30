@@ -175,6 +175,25 @@ playerBar.setPlaybackDisabled(false)
 playerBar.stopAndClear()
 checkEqual(playerBar.isPlaying, false, "stopAndClear keeps isPlaying false")
 
+// 5b. Non-finite rate formatting and LiveWaveformView NaN safety
+checkEqual(LectureAudioPlayerBar.formatRate(.infinity), "1x", "formatRate(.infinity) falls back safely without trapping")
+checkEqual(LectureAudioPlayerBar.formatRate(.nan), "1x", "formatRate(.nan) falls back safely without trapping")
+checkEqual(LectureAudioPlayerBar.formatRate(0), "1x", "formatRate(0) falls back safely")
+checkEqual(LectureAudioPlayerBar.formatTime(.nan), "00:00", "formatTime(.nan) returns 00:00")
+check(!LectureAudioPlayerBar.formatTime(1e20).isEmpty, "formatTime(1e20) clamps safely without SIGTRAP")
+check(!LectureAudioPlayerBar.formatTime(1e20, forceHours: true).isEmpty, "formatTime(1e20, forceHours: true) clamps safely without SIGTRAP")
+
+let waveform = LiveWaveformView(frame: NSRect(x: 0, y: 0, width: 100, height: 24))
+waveform.updateLevel(0.75)
+waveform.updateLevel(.nan)
+check(waveform.currentBarHeights.allSatisfy { $0.isFinite && $0 >= 4 }, "LiveWaveformView handles NaN level safely")
+
+let tempAudioURL = FileManager.default.temporaryDirectory.appendingPathComponent("wondernotes-nonexistent-\(UUID().uuidString).m4a")
+playerBar.load(audioURL: tempAudioURL, durationHint: 0)
+playerBar.seek(to: 1e18, autoPlay: false)
+check(playerBar.currentTimeSeconds.isFinite && playerBar.currentTimeSeconds <= 86400 * 365, "seek clamps extreme target when duration is unknown")
+playerBar.stopAndClear()
+
 let textView = TimestampAwareNotesTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
 var seekCaptured: TimeInterval?
 textView.onTimestampSeek = { seekCaptured = $0 }

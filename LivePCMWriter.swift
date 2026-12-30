@@ -34,6 +34,10 @@ final class LivePCMWriter {
         self.fd = opened
     }
 
+    deinit {
+        close()
+    }
+
     func append(sampleBuffer: CMSampleBuffer) {
         guard let source = Self.pcmBuffer(from: sampleBuffer) else { return }
         append(buffer: source)
@@ -57,8 +61,8 @@ final class LivePCMWriter {
         sourceFormat = nil
         lock.unlock()
         if current >= 0 {
+            _ = Darwin.fchmod(current, 0o600)
             Darwin.close(current)
-            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
         }
     }
 
@@ -76,14 +80,22 @@ final class LivePCMWriter {
     }
 
     private func convert(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+        guard buffer.format.sampleRate.isFinite, buffer.format.sampleRate > 0,
+              targetFormat.sampleRate.isFinite, targetFormat.sampleRate > 0 else {
+            return nil
+        }
         if sourceFormat != buffer.format || converter == nil {
+            if converter != nil {
+                flushConverterTailLocked()
+            }
             sourceFormat = buffer.format
             converter = AVAudioConverter(from: buffer.format, to: targetFormat)
         }
         guard let converter else { return nil }
         let ratio = targetFormat.sampleRate / buffer.format.sampleRate
         let estimated = Double(buffer.frameLength) * ratio
-        let capacity = AVAudioFrameCount(max(32, estimated.rounded(.up) + 64))
+        guard estimated.isFinite else { return nil }
+        let capacity = AVAudioFrameCount(max(32, min(1_000_000, estimated.rounded(.up) + 64)))
         guard let output = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: capacity) else {
             return nil
         }
@@ -111,12 +123,20 @@ final class LivePCMWriter {
         let byteCount = Int(first.mDataByteSize)
         let even = byteCount - (byteCount % 2)
         guard even > 0 else { return }
-        let written = Darwin.write(fd, data, even)
-        if written != even {
-            let current = fd
-            fd = -1
-            Darwin.close(current)
-            fputs("Live PCM write failed; sidecar closed.\n", stderr)
+        var offset = 0
+        while offset < even {
+            let written = Darwin.write(fd, data.advanced(by: offset), even - offset)
+            if written > 0 {
+                offset += written
+            } else if written < 0 && errno == EINTR {
+                continue
+            } else {
+                let current = fd
+                fd = -1
+                Darwin.close(current)
+                fputs("Live PCM write failed; sidecar closed.\n", stderr)
+                return
+            }
         }
     }
 

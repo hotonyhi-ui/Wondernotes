@@ -83,6 +83,20 @@ struct TranscriptDrawerPlaybackTests {
         expect(drawer.playbackWordTokenCount == 0, "direct switch to placeholder clears playback word tokens")
         expect(!drawer.playbackHighlightIsActive, "direct switch to placeholder clears active playback highlight")
 
+        // 7. Switching directly to a different transcript must clear stale alignedWordTokens from the previous transcript
+        drawer.updateTranscript("Alpha one two three four five six", isLive: false)
+        let staleAligned = [
+            TranscriptWordToken(start: 10.0, end: 11.0, utf16Range: NSRange(location: 0, length: 5), cueIndex: 0),
+        ]
+        drawer.setAlignedWordTokens(staleAligned)
+        drawer.updateTranscript("Completely different lecture text that is also plenty long enough", isLive: false)
+        drawer.updatePlaybackPosition(currentTime: 0.2, duration: 10.0, isPlaying: true)
+        expect(drawer.playbackWordTokenCount > 1, "switching to a new transcript discards stale alignedWordTokens from previous lecture")
+
+        // 8. Extreme 1e20 time values do not trap formatCompactTime
+        drawer.updatePlaybackPosition(currentTime: 1e20, duration: 1e20, isPlaying: true)
+        expect(drawer.playbackHighlightIsActive, "updatePlaybackPosition handles 1e20 without SIGTRAP")
+
         if failed > 0 {
             fputs("FAILED: \(failed) failed, \(passed) passed\n", stderr)
             exit(1)

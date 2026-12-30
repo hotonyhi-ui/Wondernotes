@@ -171,14 +171,23 @@ enum MarkdownSummaryRenderer {
 
     /// Extracts a leading absolute `.md` vault path followed by `\n\n`, if present.
     static func extractSummary(from detailText: String) -> ExtractedSummary {
-        guard detailText.hasPrefix("/"),
-              let separatorRange = detailText.range(of: "\n\n") else {
+        guard detailText.hasPrefix("/") else {
+            return ExtractedSummary(vaultPath: nil, markdown: detailText)
+        }
+        let separatorRange: Range<String.Index>?
+        if let lf = detailText.range(of: "\n\n"), let crlf = detailText.range(of: "\r\n\r\n") {
+            separatorRange = lf.lowerBound < crlf.lowerBound ? lf : crlf
+        } else {
+            separatorRange = detailText.range(of: "\n\n") ?? detailText.range(of: "\r\n\r\n")
+        }
+        guard let separatorRange else {
             return ExtractedSummary(vaultPath: nil, markdown: detailText)
         }
 
         let firstLine = String(detailText[..<separatorRange.lowerBound])
         let trimmedPath = firstLine.trimmingCharacters(in: .whitespaces)
         guard !trimmedPath.contains("\n"),
+              !trimmedPath.contains("\r"),
               trimmedPath.hasPrefix("/"),
               trimmedPath.lowercased().hasSuffix(".md") else {
             return ExtractedSummary(vaultPath: nil, markdown: detailText)
@@ -399,12 +408,12 @@ enum MarkdownSummaryRenderer {
         while index < text.endIndex {
             let ch = text[index]
 
-            // Backslash escape: \*, \_, \`, \[
+            // Backslash escape: \*, \_, \`, \[, \\
             if ch == "\\" {
                 let next = text.index(after: index)
                 if next < text.endIndex {
                     let escaped = text[next]
-                    if escaped == "*" || escaped == "_" || escaped == "`" || escaped == "[" {
+                    if escaped == "*" || escaped == "_" || escaped == "`" || escaped == "[" || escaped == "\\" {
                         plainBuffer.append(escaped)
                         index = text.index(after: next)
                         continue
@@ -482,7 +491,7 @@ enum MarkdownSummaryRenderer {
                 continue
             }
 
-            // Bold: **text** (must be checked before single *)
+            // Bold: **text** (must be checked before single *, falls through to single * if unpaired)
             if ch == "*", text[index...].hasPrefix("**") {
                 if let contentStart = text.index(index, offsetBy: 2, limitedBy: text.endIndex),
                    contentStart < text.endIndex,
@@ -499,9 +508,6 @@ enum MarkdownSummaryRenderer {
                     index = closeRange.upperBound
                     continue
                 }
-                plainBuffer.append("**")
-                index = text.index(index, offsetBy: 2, limitedBy: text.endIndex) ?? text.endIndex
-                continue
             }
 
             // Italic: *text*
@@ -547,6 +553,9 @@ enum MarkdownSummaryRenderer {
 
     private static func findClosingDoubleAsterisk(in text: String, from start: String.Index) -> Range<String.Index>? {
         var cursor = start
+        var openBold = 0
+        var openItalic = 0
+        var openItalicFromTripleStart = false
         while cursor < text.endIndex {
             let ch = text[cursor]
             if ch == "\\" {
@@ -559,20 +568,91 @@ enum MarkdownSummaryRenderer {
                 continue
             }
             if ch == "*" {
-                let next = text.index(after: cursor)
-                if next < text.endIndex, text[next] == "*" {
-                    let afterDouble = text.index(after: next)
-                    // Shift right for trailing `***` runs so inner `*italic*` stays paired (e.g. `***both***` or `**bold with *italic***`).
-                    if afterDouble < text.endIndex, text[afterDouble] == "*" {
-                        var runEnd = afterDouble
-                        while runEnd < text.endIndex, text[runEnd] == "*" {
-                            runEnd = text.index(after: runEnd)
+                var runEnd = text.index(after: cursor)
+                while runEnd < text.endIndex, text[runEnd] == "*" {
+                    runEnd = text.index(after: runEnd)
+                }
+                let runLen = text.distance(from: cursor, to: runEnd)
+                let isAtStart = (cursor == start)
+                let prevIsWhitespace = !isAtStart && text[text.index(before: cursor)].isWhitespace
+                let nextIsWhitespace = (runEnd == text.endIndex) || text[runEnd].isWhitespace
+
+                if runLen == 1 {
+                    if isAtStart {
+                        if !nextIsWhitespace {
+                            openItalic += 1
+                            openItalicFromTripleStart = true
                         }
+                    } else if !prevIsWhitespace && openItalic > 0 {
+                        openItalic -= 1
+                        if openItalic == 0 {
+                            openItalicFromTripleStart = false
+                        }
+                    } else if prevIsWhitespace && !nextIsWhitespace {
+                        openItalic += 1
+                    }
+                    cursor = runEnd
+                    continue
+                }
+
+                if runLen == 2 {
+                    if !isAtStart && !prevIsWhitespace {
+                        if openBold > 0 {
+                            openBold -= 1
+                            cursor = runEnd
+                            continue
+                        }
+                        if !openItalicFromTripleStart {
+                            return cursor..<runEnd
+                        }
+                    }
+                    if !nextIsWhitespace {
+                        openBold += 1
+                    }
+                    cursor = runEnd
+                    continue
+                }
+
+                // runLen >= 3: balance nested spans before closing outer '**'.
+                if isAtStart {
+                    if !nextIsWhitespace {
+                        openBold += 1
+                        openItalic += 1
+                    }
+                    cursor = runEnd
+                    continue
+                }
+
+                var remaining = runLen
+                if !prevIsWhitespace {
+                    if openBold > 0 && remaining >= 2 {
+                        openBold -= 1
+                        remaining -= 2
+                    }
+                    if openItalic > 0 && remaining >= 1 {
+                        openItalic -= 1
+                        remaining -= 1
+                        if openItalic == 0 {
+                            openItalicFromTripleStart = false
+                        }
+                    }
+                    if openBold == 0 && !openItalicFromTripleStart && remaining >= 2 {
                         let closeStart = text.index(runEnd, offsetBy: -2)
                         return closeStart..<runEnd
                     }
-                    return cursor..<afterDouble
                 }
+                if !nextIsWhitespace {
+                    if remaining >= 3 {
+                        openBold += 1
+                        openItalic += 1
+                    } else if remaining == 2 {
+                        openBold += 1
+                    } else if remaining == 1 {
+                        openItalic += 1
+                    }
+                }
+                cursor = runEnd
+                continue
             }
             cursor = text.index(after: cursor)
         }
@@ -583,6 +663,8 @@ enum MarkdownSummaryRenderer {
         var cursor = start
         var scanned = 0
         let maxScan = 512
+        var openBold = 0
+        var openItalic = 0
         while cursor < text.endIndex && scanned < maxScan {
             scanned += 1
             let ch = text[cursor]
@@ -596,16 +678,68 @@ enum MarkdownSummaryRenderer {
                 continue
             }
             if ch == "*" {
-                let next = text.index(after: cursor)
-                // Skip embedded ** spans so italic doesn't collide with bold markers.
-                if next < text.endIndex, text[next] == "*" {
-                    cursor = text.index(after: next)
+                var runEnd = text.index(after: cursor)
+                while runEnd < text.endIndex, text[runEnd] == "*" {
+                    runEnd = text.index(after: runEnd)
+                }
+                let runLen = text.distance(from: cursor, to: runEnd)
+                let prevIsWhitespace = text[text.index(before: cursor)].isWhitespace
+                let nextIsWhitespace = (runEnd == text.endIndex) || text[runEnd].isWhitespace
+
+                if runLen == 1 {
+                    if !prevIsWhitespace {
+                        if openItalic > 0 {
+                            openItalic -= 1
+                        } else {
+                            return cursor
+                        }
+                    } else if !nextIsWhitespace {
+                        openItalic += 1
+                    }
+                    cursor = runEnd
                     continue
                 }
-                let prev = text.index(before: cursor)
-                if !text[prev].isWhitespace {
-                    return cursor
+
+                if runLen == 2 {
+                    if !prevIsWhitespace && openBold > 0 {
+                        openBold -= 1
+                    } else if !nextIsWhitespace {
+                        openBold += 1
+                    }
+                    cursor = runEnd
+                    continue
                 }
+
+                // Consume matching nested closers inside ***+ runs before testing outer single '*'.
+                var remaining = runLen
+                var pos = cursor
+                if !prevIsWhitespace {
+                    if openBold > 0 && remaining >= 2 {
+                        openBold -= 1
+                        remaining -= 2
+                        pos = text.index(pos, offsetBy: 2)
+                    }
+                    if openItalic > 0 && remaining >= 1 {
+                        openItalic -= 1
+                        remaining -= 1
+                        pos = text.index(pos, offsetBy: 1)
+                    }
+                    if remaining >= 1 && openItalic == 0 {
+                        return pos
+                    }
+                }
+                if !nextIsWhitespace {
+                    if remaining >= 3 {
+                        openBold += 1
+                        openItalic += 1
+                    } else if remaining == 2 {
+                        openBold += 1
+                    } else if remaining == 1 {
+                        openItalic += 1
+                    }
+                }
+                cursor = runEnd
+                continue
             }
             cursor = text.index(after: cursor)
         }

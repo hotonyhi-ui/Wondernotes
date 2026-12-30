@@ -136,6 +136,8 @@ final class LectureAudioPlayerBar: NSView {
             NotificationCenter.default.removeObserver(observer)
         }
         statusObservation?.invalidate()
+        player?.pause()
+        player?.replaceCurrentItem(with: nil)
     }
 
     override var intrinsicContentSize: NSSize {
@@ -306,18 +308,24 @@ final class LectureAudioPlayerBar: NSView {
     // MARK: - Formatting
 
     static func formatRate(_ rate: Float) -> String {
+        guard rate.isFinite, rate > 0 else { return "1x" }
         if rate == 1.0 { return "1x" }
         if rate == 1.25 { return "1.25x" }
         if rate == 1.5 { return "1.5x" }
         if rate == 2.0 { return "2x" }
-        if rate.rounded() == rate {
+        if rate.rounded() == rate, rate <= Float(Int.max / 2) {
             return "\(Int(rate))x"
         }
         return String(format: "%gx", rate)
     }
 
     static func formatTime(_ seconds: TimeInterval, forceHours: Bool = false) -> String {
-        let safeSeconds = seconds.isFinite ? max(0, Int(seconds.rounded(.towardZero))) : 0
+        let safeSeconds: Int
+        if seconds.isFinite && seconds > 0 {
+            safeSeconds = Int(min(seconds.rounded(.towardZero), Double(Int.max / 2)))
+        } else {
+            safeSeconds = 0
+        }
         let hours = safeSeconds / 3600
         let minutes = (safeSeconds % 3600) / 60
         let secs = safeSeconds % 60
@@ -545,7 +553,9 @@ final class LectureAudioPlayerBar: NSView {
     // MARK: - Player Lifecycle
 
     private func startPlayback() {
-        guard let player = player, !isPlaybackDisabled else { return }
+        guard let player = player,
+              !isPlaybackDisabled,
+              player.currentItem?.status != .failed else { return }
         player.playImmediately(atRate: playbackRate)
         isPlaying = true
         updatePlayPauseAppearance()
@@ -628,7 +638,7 @@ final class LectureAudioPlayerBar: NSView {
         if durationSeconds > 0 {
             return min(nonNegative, durationSeconds)
         }
-        return nonNegative
+        return min(nonNegative, 86400 * 365)
     }
 
     func refreshLocalization() {

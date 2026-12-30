@@ -118,7 +118,9 @@ enum LectureSearchMatch {
         while search.length > 0 {
             let match = ns.range(of: trimmed, options: [.caseInsensitive, .diacriticInsensitive], range: search)
             if match.location == NSNotFound { break }
-            found.append(match)
+            if match.length > 0 {
+                found.append(match)
+            }
             let next = match.location + max(match.length, 1)
             if next >= ns.length { break }
             search = NSRange(location: next, length: ns.length - next)
@@ -167,7 +169,10 @@ enum LectureSearchMatch {
         let sepRange = nsSnippet.range(of: separator)
         let excerptStart = sepRange.location != NSNotFound ? NSMaxRange(sepRange) : 0
         let excerpt = nsSnippet.substring(from: excerptStart)
-        for range in ranges(of: query, in: excerpt) {
+        let normalizedQuery = query
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        for range in ranges(of: normalizedQuery, in: excerpt) {
             let shifted = NSRange(location: excerptStart + range.location, length: range.length)
             attributed.addAttributes(
                 [

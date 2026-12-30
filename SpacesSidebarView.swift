@@ -19,15 +19,20 @@ struct LectureSidebarSelection: Equatable {
     mutating func click(_ id: String, modifiers: NSEvent.ModifierFlags, visibleIDs: [String]) {
         let flags = modifiers.intersection(.deviceIndependentFlagsMask)
         if flags.contains(.shift) {
-            let anchor = anchorID ?? primaryID ?? id
-            selectedIDs = Set(Self.rangeIDs(from: anchor, to: id, visibleIDs: visibleIDs))
+            let resolvedAnchor: String
+            if let anchorID, visibleIDs.contains(anchorID) {
+                resolvedAnchor = anchorID
+            } else if let primaryID, visibleIDs.contains(primaryID) {
+                resolvedAnchor = primaryID
+            } else {
+                resolvedAnchor = id
+            }
+            selectedIDs = Set(Self.rangeIDs(from: resolvedAnchor, to: id, visibleIDs: visibleIDs))
             if selectedIDs.isEmpty {
                 selectedIDs = [id]
             }
             primaryID = id
-            if anchorID == nil {
-                anchorID = anchor
-            }
+            anchorID = resolvedAnchor
             return
         }
 
@@ -62,10 +67,10 @@ struct LectureSidebarSelection: Equatable {
     mutating func prune(visibleIDs: [String]) {
         let visible = Set(visibleIDs)
         selectedIDs = selectedIDs.intersection(visible)
-        if let primaryID, !visible.contains(primaryID) {
+        if primaryID == nil || !selectedIDs.contains(primaryID!) {
             self.primaryID = visibleIDs.first(where: { selectedIDs.contains($0) })
         }
-        if let anchorID, !visible.contains(anchorID) {
+        if anchorID == nil || !visible.contains(anchorID!) {
             self.anchorID = primaryID
         }
         if selectedIDs.isEmpty {
@@ -163,7 +168,8 @@ private func sidebarTrackedHeader(
 
 private func sidebarFormatDuration(_ seconds: Double) -> String? {
     guard seconds.isFinite && seconds >= 1 else { return nil }
-    let total = Int(seconds.rounded())
+    let clamped = min(seconds.rounded(), Double(Int.max / 2))
+    let total = Int(clamped)
     let hours = total / 3600
     let minutes = (total % 3600) / 60
     let secs = total % 60
@@ -467,6 +473,7 @@ private final class SpaceRowView: NSView {
     private let onRenameSpace: ((String) -> Void)?
     private let onChangeSpaceColor: ((String, SpaceColor) -> Void)?
     private let onDeleteSpace: ((String) -> Void)?
+    private let onMenuWillOpen: ((NSView, NSMenu) -> Void)?
     private let currentColor: SpaceColor?
 
     init(
@@ -483,7 +490,8 @@ private final class SpaceRowView: NSView {
         onDropLectures: (([String], String?) -> Void)? = nil,
         onRenameSpace: ((String) -> Void)? = nil,
         onChangeSpaceColor: ((String, SpaceColor) -> Void)? = nil,
-        onDeleteSpace: ((String) -> Void)? = nil
+        onDeleteSpace: ((String) -> Void)? = nil,
+        onMenuWillOpen: ((NSView, NSMenu) -> Void)? = nil
     ) {
         self.filter = filter
         self.indicator = indicator
@@ -497,8 +505,15 @@ private final class SpaceRowView: NSView {
         self.onRenameSpace = onRenameSpace
         self.onChangeSpaceColor = onChangeSpaceColor
         self.onDeleteSpace = onDeleteSpace
+        self.onMenuWillOpen = onMenuWillOpen
         super.init(frame: .zero)
         setup(title: title, count: count)
+    }
+
+    func updateSelected(_ selected: Bool) {
+        guard isSelected != selected else { return }
+        isSelected = selected
+        refreshAppearance()
     }
 
     required init?(coder: NSCoder) {
@@ -643,6 +658,7 @@ private final class SpaceRowView: NSView {
         deleteItem.representedObject = spaceID
         menu.addItem(deleteItem)
 
+        onMenuWillOpen?(self, menu)
         return menu
     }
 
@@ -764,9 +780,9 @@ private final class LectureRowCardView: NSView, NSDraggingSource {
     private var mouseDownPoint: NSPoint?
     private var didStartDrag = false
     private var trackingArea: NSTrackingArea?
-    private let selectedLectureIDs: Set<String>
-    private let dragLectureIDs: [String]
-    private let actionLectureIDs: [String]
+    private var selectedLectureIDs: Set<String>
+    private var dragLectureIDs: [String]
+    private var actionLectureIDs: [String]
 
     private let titleLabel = NSTextField(labelWithString: "")
     private let metadataLabel = NSTextField(labelWithString: "")
@@ -779,6 +795,7 @@ private final class LectureRowCardView: NSView, NSDraggingSource {
     private let onRevealAudio: (String) -> Void
     private let onExport: ((String) -> Void)?
     private let onTrash: ([String]) -> Void
+    private let onMenuWillOpen: ((NSView, NSMenu) -> Void)?
 
     init(
         lecture: LectureRecord,
@@ -792,7 +809,8 @@ private final class LectureRowCardView: NSView, NSDraggingSource {
         onRename: @escaping (String) -> Void,
         onRevealAudio: @escaping (String) -> Void,
         onExport: ((String) -> Void)? = nil,
-        onTrash: @escaping ([String]) -> Void
+        onTrash: @escaping ([String]) -> Void,
+        onMenuWillOpen: ((NSView, NSMenu) -> Void)? = nil
     ) {
         self.lecture = lecture
         self.spaces = spaces
@@ -806,8 +824,22 @@ private final class LectureRowCardView: NSView, NSDraggingSource {
         self.onRevealAudio = onRevealAudio
         self.onExport = onExport
         self.onTrash = onTrash
+        self.onMenuWillOpen = onMenuWillOpen
         super.init(frame: .zero)
         setup()
+    }
+
+    func updateSelection(
+        isSelected: Bool,
+        selectedLectureIDs: Set<String>,
+        dragLectureIDs: [String],
+        actionLectureIDs: [String]
+    ) {
+        self.isSelected = isSelected
+        self.selectedLectureIDs = selectedLectureIDs
+        self.dragLectureIDs = dragLectureIDs
+        self.actionLectureIDs = actionLectureIDs
+        refreshAppearance()
     }
 
     required init?(coder: NSCoder) {
@@ -1055,6 +1087,7 @@ private final class LectureRowCardView: NSView, NSDraggingSource {
         trashItem.target = self
         menu.addItem(trashItem)
 
+        onMenuWillOpen?(self, menu)
         return menu
     }
 
@@ -1276,7 +1309,7 @@ private final class SidebarSettingsFooterRowView: NSControl {
 
 // MARK: - Spaces Sidebar View
 
-final class SpacesSidebarView: NSView {
+final class SpacesSidebarView: NSView, NSMenuDelegate {
     static let preferredWidth: CGFloat = 248
     static let minWidth: CGFloat = 210
     static let maxWidth: CGFloat = 380
@@ -1303,6 +1336,9 @@ final class SpacesSidebarView: NSView {
 
     private var spaceRowViews: [SpaceRowView] = []
     private var lectureRowViews: [LectureRowCardView] = []
+    private var retainedMenuOwner: NSView?
+    private weak var activeContextMenu: NSMenu?
+    private var contextMenuGeneration: Int = 0
     private var languageChangeObserver: NSObjectProtocol?
 
     private var lastState: SpacesSidebarViewState?
@@ -1322,9 +1358,34 @@ final class SpacesSidebarView: NSView {
     }
 
     deinit {
+        retainedMenuOwner = nil
+        activeContextMenu = nil
         if let observer = languageChangeObserver {
             NotificationCenter.default.removeObserver(observer)
         }
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        if menu.delegate === self {
+            menu.delegate = nil
+        }
+        guard activeContextMenu == nil || activeContextMenu === menu else {
+            return
+        }
+        activeContextMenu = nil
+        let closedGeneration = contextMenuGeneration
+        // AppKit invokes menuDidClose(_:) synchronously before dispatching the clicked NSMenuItem action.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.contextMenuGeneration == closedGeneration else { return }
+            self.retainedMenuOwner = nil
+        }
+    }
+
+    private func registerOpenContextMenu(owner: NSView, menu: NSMenu) {
+        contextMenuGeneration &+= 1
+        retainedMenuOwner = owner
+        activeContextMenu = menu
+        menu.delegate = self
     }
 
     private func setup() {
@@ -1522,26 +1583,38 @@ final class SpacesSidebarView: NSView {
             bannerWrapper?.isHidden = true
         }
 
-        let spacesChanged = previous == nil
+        let spacesStructureChanged = previous == nil
             || previous?.spaces != state.spaces
             || previous?.spaceCounts != state.spaceCounts
             || previous?.allLecturesCount != state.allLecturesCount
-            || previous?.activeFilter != state.activeFilter
 
-        if spacesChanged {
+        if spacesStructureChanged {
             rebuildSpacesList(state: state)
+        } else if previous?.activeFilter != state.activeFilter {
+            let previousHadUncategorized = spaceRowViews.contains { $0.filter == .uncategorized }
+            let categorizedCount = state.spaces.reduce(0) { $0 + (state.spaceCounts[$1.id] ?? 0) }
+            let uncategorizedCount = max(0, state.allLecturesCount - categorizedCount)
+            let needsUncategorizedRow = uncategorizedCount > 0 || state.activeFilter == .uncategorized
+            if previousHadUncategorized != needsUncategorizedRow {
+                rebuildSpacesList(state: state)
+            } else {
+                for row in spaceRowViews {
+                    row.updateSelected(row.filter == state.activeFilter)
+                }
+            }
         }
 
-        let lecturesChanged = previous == nil
-            || previous?.selectedLectureID != state.selectedLectureID
-            || previous?.selectedLectureIDs != state.selectedLectureIDs
+        let lecturesStructureChanged = previous == nil
             || previous?.spaces != state.spaces
             || previous?.searchQuery != state.searchQuery
             || previous?.activeFilter != state.activeFilter
             || !groupedLecturesEqual(previous?.groupedLectures, state.groupedLectures)
 
-        if lecturesChanged {
+        if lecturesStructureChanged {
             rebuildLecturesList(state: state)
+        } else if previous?.selectedLectureID != state.selectedLectureID
+                    || previous?.selectedLectureIDs != state.selectedLectureIDs {
+            updateLectureSelectionInPlace(state: state)
         }
     }
 
@@ -1620,8 +1693,33 @@ final class SpacesSidebarView: NSView {
                     onDropLectures: actions.onAssignLecturesToSpace,
                     onRenameSpace: actions.onRenameSpace,
                     onChangeSpaceColor: actions.onChangeSpaceColor,
-                    onDeleteSpace: actions.onDeleteSpace
+                    onDeleteSpace: actions.onDeleteSpace,
+                    onMenuWillOpen: { [weak self] owner, menu in
+                        self?.registerOpenContextMenu(owner: owner, menu: menu)
+                    }
                 )
+            )
+        }
+    }
+
+    private func updateLectureSelectionInPlace(state: SpacesSidebarViewState) {
+        let visibleIDs = state.groupedLectures
+            .filter { !$0.lectures.isEmpty }
+            .flatMap { $0.lectures.map(\.id) }
+        for row in lectureRowViews {
+            let lecture = row.lecture
+            let selectedIDs = state.selectedLectureIDs.isEmpty && state.selectedLectureID == lecture.id
+                ? Set([lecture.id])
+                : state.selectedLectureIDs
+            let actionIDs = selectedIDs.contains(lecture.id) && selectedIDs.count > 1
+                ? visibleIDs.filter { selectedIDs.contains($0) }
+                : [lecture.id]
+            let dragIDs = actionIDs
+            row.updateSelection(
+                isSelected: selectedIDs.contains(lecture.id),
+                selectedLectureIDs: selectedIDs,
+                dragLectureIDs: dragIDs,
+                actionLectureIDs: actionIDs
             )
         }
     }
@@ -1711,6 +1809,9 @@ final class SpacesSidebarView: NSView {
                                 self.actions.onTrashLecture(id)
                             }
                         }
+                    },
+                    onMenuWillOpen: { [weak self] owner, menu in
+                        self?.registerOpenContextMenu(owner: owner, menu: menu)
                     }
                 )
                 lecturesStack.addArrangedSubview(row)

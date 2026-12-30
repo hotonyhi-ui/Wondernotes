@@ -232,8 +232,33 @@ enum AppLanguageLocalizationTests {
 
         // Fallback to en for unsupported language code
         expectEqual(L10n.tr("settings.window.title", languageCode: "de"), "Settings", "unsupported language code falls back to en")
+        // Path traversal languageCode must be rejected even if a sibling .lproj exists outside search root
+        let traversalTmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("l10n-traversal-\(UUID().uuidString)", isDirectory: true)
+        let nestedRoot = traversalTmp.appendingPathComponent("nested", isDirectory: true)
+        let evilLproj = traversalTmp.appendingPathComponent("evil.lproj", isDirectory: true)
+        try? FileManager.default.createDirectory(at: nestedRoot, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: evilLproj, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: traversalTmp) }
+        try? "\"settings.window.title\" = \"PWNED\";\n".write(
+            to: evilLproj.appendingPathComponent("Localizable.strings"),
+            atomically: true,
+            encoding: .utf8
+        )
+        L10n.resourceSearchRoots = [nestedRoot, resourcesDir]
+        expectEqual(L10n.tr("settings.window.title", languageCode: "../evil"), "Settings", "traversal languageCode cannot load sibling .lproj outside root")
+        L10n.resourceSearchRoots = [resourcesDir]
         // Unknown key returns key itself
         expectEqual(L10n.tr("nonexistent.localization.key", languageCode: "ja"), "nonexistent.localization.key", "unknown key returns key itself")
+
+        // AppSettings legacy migration & finite double guards
+        defaults.set(["yue_HK": "canonical-model", " qwen_yue_en ": "legacy-model"], forKey: "modelIDByLanguage")
+        let migratedSettings = AppSettings(defaults: defaults)
+        expectEqual(migratedSettings.selectedModelID(for: "yue_HK"), "canonical-model", "canonical yue_HK beats whitespace-padded legacy alias")
+        migratedSettings.liveTranscriptChunkSeconds = .infinity
+        expect(migratedSettings.liveTranscriptChunkSeconds.isFinite, "liveTranscriptChunkSeconds rejects non-finite infinity")
+        defaults.set(Double.nan, forKey: "silenceAlertSeconds")
+        expect(migratedSettings.silenceAlertSeconds.isFinite, "silenceAlertSeconds rejects stored NaN")
 
         if failed > 0 {
             fputs("FAILED: \(failed) failed, \(passed) passed\n", stderr)

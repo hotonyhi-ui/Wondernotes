@@ -152,6 +152,9 @@ enum HuggingFaceModelInspector {
         if let url = URL(string: text),
            let scheme = url.scheme?.lowercased(),
            scheme == "https" || scheme == "http" {
+            guard url.user == nil, url.password == nil else {
+                return nil
+            }
             let host = (url.host ?? "").lowercased()
             guard host == "huggingface.co" || host == "www.huggingface.co" || host == "hf.co" else {
                 return nil
@@ -161,6 +164,12 @@ enum HuggingFaceModelInspector {
             text = "\(parts[0])/\(parts[1])"
         } else {
             text = text.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            for hostPrefix in ["https://huggingface.co/", "http://huggingface.co/", "huggingface.co/", "www.huggingface.co/", "hf.co/"] {
+                if text.lowercased().hasPrefix(hostPrefix) {
+                    text = String(text.dropFirst(hostPrefix.count))
+                    break
+                }
+            }
             let parts = text.split(separator: "/").map(String.init)
             guard parts.count >= 2 else { return nil }
             text = "\(parts[0])/\(parts[1])"
@@ -184,6 +193,28 @@ enum HuggingFaceModelInspector {
         return text
     }
 
+    private final class HFRedirectDelegate: NSObject, URLSessionTaskDelegate {
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            completionHandler: @escaping (URLRequest?) -> Void
+        ) {
+            guard let url = request.url,
+                  let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+                  components.scheme?.lowercased() == "https",
+                  components.user == nil,
+                  components.password == nil,
+                  let host = components.host?.lowercased(),
+                  host == "huggingface.co" || host.hasSuffix(".huggingface.co") || host == "hf.co" else {
+                completionHandler(nil)
+                return
+            }
+            completionHandler(request)
+        }
+    }
+
     static func inspect(repoInput: String) async throws -> HFRepoInspectionResult {
         guard let repoID = normalizeRepoID(repoInput) else {
             throw HuggingFaceInspectorError.invalidRepoInput
@@ -201,7 +232,10 @@ enum HuggingFaceModelInspector {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 15.0
         config.timeoutIntervalForResource = 15.0
-        let session = URLSession(configuration: config)
+        config.httpShouldSetCookies = false
+        config.urlCache = nil
+        let delegate = HFRedirectDelegate()
+        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
 
         let (data, response) = try await session.data(for: request)
@@ -433,6 +467,7 @@ enum HuggingFaceModelInspector {
         }
         let segments = raw.split(separator: "/", omittingEmptySubsequences: false)
         return !segments.contains("..") && !segments.contains(".") && !segments.contains("")
+            && segments.allSatisfy { $0.trimmingCharacters(in: .whitespacesAndNewlines) == String($0) }
     }
 
     private static func encodedRepoPath(_ repoID: String) -> String? {

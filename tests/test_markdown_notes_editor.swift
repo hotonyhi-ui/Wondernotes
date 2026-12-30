@@ -45,6 +45,7 @@ struct MarkdownNotesEditorTests {
         runAppKitIntegrationTests()
         runEditingToolbarTests()
         runClickAndFocusRegressionTests()
+        runAuditRegressionTests()
 
         if failed > 0 {
             fputs("FAILED: \(failed) failed, \(passed) passed\n", stderr)
@@ -1260,5 +1261,305 @@ struct MarkdownNotesEditorTests {
         NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
         expect(!editor.isFloatingToolbarVisible, "didResignKeyNotification keeps floating toolbar dismissed")
+    }
+
+    // MARK: - 15. M4 Audit Regression Tests
+
+    @MainActor
+    private static func runAuditRegressionTests() {
+        // M4-01: Math fence with even trailing backslashes (\\$$) or trailing text after $$...$$ must not swallow rest of doc
+        let mathEvenBackslash = "$$\n".replacingOccurrences(of: "\n", with: "") + "a \\\\$$\n# Heading After Math"
+        let mathDoc1 = ObsidianMarkdownEngine.parse(text: mathEvenBackslash)
+        expectEqual(mathDoc1.mathBlocks.count, 1, "M4-01: $$a \\\\$$ parses as single-line math block")
+        if case let .heading(level, _, _) = mathDoc1.lines[1].blockKind {
+            expectEqual(level, 1, "M4-01: heading after $$a \\\\$$ stays heading")
+        } else {
+            expect(false, "M4-01: line after $$a \\\\$$ should be heading, got \(mathDoc1.lines[1].blockKind)")
+        }
+
+        let mathWithTrailingText = "$$a + b$$ and text\n# Heading After"
+        let mathDoc2 = ObsidianMarkdownEngine.parse(text: mathWithTrailingText)
+        if case let .heading(level, _, _) = mathDoc2.lines[1].blockKind {
+            expectEqual(level, 1, "M4-01: heading after '$$a + b$$ and text' stays heading")
+        } else {
+            expect(false, "M4-01: line after '$$a + b$$ and text' should be heading, got \(mathDoc2.lines[1].blockKind)")
+        }
+
+        // M4-02: Numeric-only tag with trailing slash (#1984/) must be rejected
+        let numericSlashDoc = ObsidianMarkdownEngine.parse(text: "Year #1984/ and #y1984/")
+        let parsedTags = numericSlashDoc.inlineTokens.compactMap { token -> String? in
+            if case let .tag(_, name) = token { return name }
+            return nil
+        }
+        expect(!parsedTags.contains("1984"), "M4-02: #1984/ is rejected as numeric-only tag")
+        expect(parsedTags.contains("y1984"), "M4-02: #y1984/ trims trailing slash and keeps y1984")
+
+        // M4-03: Typing third backtick after '`` ' (trailing space) must not corrupt into 4 backticks
+        let twoTicksPlusSpace = "`` "
+        if let spaceTickEdit = ObsidianMarkdownEngine.autoPairOnTypedChar(
+            in: twoTicksPlusSpace,
+            selectedRange: NSRange(location: 3, length: 0),
+            typed: "`"
+        ) {
+            let result = apply(twoTicksPlusSpace, spaceTickEdit)
+            expect(!result.hasPrefix("````"), "M4-03: typing ` after '`` ' must not produce 4 backticks (got '\(result)')")
+        }
+
+        // M4-04: toggleBlockPrefix on mixed selection preserves existing bullet instead of double-prefixing '- - a'
+        let mixedBullet = "- a\nb"
+        let mixedBulletEdit = ObsidianMarkdownEngine.toggleBlockPrefix(
+            .bullet,
+            in: mixedBullet,
+            selectedRange: NSRange(location: 0, length: mixedBullet.utf16.count)
+        )
+        expectEqual(apply(mixedBullet, mixedBulletEdit), "- a\n- b", "M4-04: mixed bullet toggle does not double-prefix '- a'")
+
+        let mixedOrdered = "1. a\nb"
+        let mixedOrderedEdit = ObsidianMarkdownEngine.toggleBlockPrefix(
+            .ordered,
+            in: mixedOrdered,
+            selectedRange: NSRange(location: 0, length: mixedOrdered.utf16.count)
+        )
+        expectEqual(apply(mixedOrdered, mixedOrderedEdit), "1. a\n2. b", "M4-04: mixed ordered toggle renumbers cleanly without '1. 1. a'")
+
+        // M4-05: [[|Alias]] with empty target before pipe is rejected
+        let emptyWikiTargetDoc = ObsidianMarkdownEngine.parse(text: "Broken [[|Alias]] link")
+        let wikiTargets = emptyWikiTargetDoc.inlineTokens.compactMap { token -> String? in
+            if case let .wikilink(_, _, _, _, target, _) = token { return target }
+            return nil
+        }
+        expect(wikiTargets.isEmpty, "M4-05: [[|Alias]] with empty target is not parsed as wikilink")
+
+        // M4-06: IME marked text mid-composition keeps editor rendering & click targets safe when textStorage shifts
+        let imeWin = NSWindow(
+            contentRect: NSRect(x: -4000, y: -4000, width: 520, height: 300),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let imeEditor = ObsidianMarkdownNotesTextView(frame: NSRect(x: 0, y: 0, width: 520, height: 300))
+        imeWin.contentView = imeEditor
+        imeWin.makeFirstResponder(imeEditor)
+        imeEditor.string = "\n- [ ] Task item"
+        imeEditor.setSelectedRange(NSRange(location: 0, length: 0))
+        imeEditor.setMarkedText("中文前缀", selectedRange: NSRange(location: 4, length: 0), replacementRange: NSRange(location: 0, length: 0))
+        expect(imeEditor.hasMarkedText(), "M4-06: editor enters IME marked-text state")
+        imeWin.layoutIfNeeded()
+        if let rep = imeEditor.bitmapImageRepForCachingDisplay(in: imeEditor.bounds) {
+            imeEditor.cacheDisplay(in: imeEditor.bounds, to: rep)
+            expect(true, "M4-06: drawBackground renders cleanly during IME marked text")
+        }
+        // Attempting to click where the stale checkbox was before IME prefix must not toggle/corrupt shifted text
+        let staleBoxPoint = imeEditor.convert(NSPoint(x: 8, y: 30), to: nil)
+        if let clickEv = NSEvent.mouseEvent(
+            with: .leftMouseDown, location: staleBoxPoint, modifierFlags: [],
+            timestamp: 0, windowNumber: imeWin.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+        ), let upEv = NSEvent.mouseEvent(
+            with: .leftMouseUp, location: staleBoxPoint, modifierFlags: [],
+            timestamp: 0.01, windowNumber: imeWin.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 0
+        ) {
+            NSApp.postEvent(upEv, atStart: false)
+            imeEditor.mouseDown(with: clickEv)
+        }
+        expectEqual(imeEditor.string, "中文前缀\n- [ ] Task item", "M4-06: clicking during IME marked text does not corrupt shifted text")
+        let menuDuringIME = imeEditor.menu(for: NSEvent.mouseEvent(
+            with: .rightMouseDown, location: NSPoint(x: 10, y: 10), modifierFlags: [],
+            timestamp: 0, windowNumber: imeWin.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+        )!)
+        expect(menuDuringIME != nil, "M4-06: context menu works during IME marked text")
+
+        // M4-07: Non-editable ObsidianMarkdownNotesTextView must not intercept mutating shortcuts in performKeyEquivalent
+        let roWin = NSWindow(
+            contentRect: NSRect(x: -4000, y: -4000, width: 400, height: 200),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let roEditor = ObsidianMarkdownNotesTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
+        roEditor.isEditable = false
+        roEditor.isSelectable = true
+        roEditor.string = "readonly"
+        roEditor.setSelectedRange(NSRange(location: 0, length: 8))
+        roWin.contentView = roEditor
+        roWin.makeFirstResponder(roEditor)
+        if let cmdB = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [.command],
+            timestamp: 0, windowNumber: roWin.windowNumber, context: nil,
+            characters: "b", charactersIgnoringModifiers: "b", isARepeat: false, keyCode: 11
+        ) {
+            expect(!roEditor.performKeyEquivalent(with: cmdB), "M4-07: read-only editor does not swallow ⌘B in performKeyEquivalent")
+            expectEqual(roEditor.string, "readonly", "M4-07: read-only editor text unchanged")
+        }
+
+        // M4-08: Alternating hidden toolbar groups never produce adjacent visible dividers
+        let dummyActions = MarkdownEditingToolbarActions(
+            onUndo: {}, onRedo: {}, onSetHeading: { _ in }, onToggleBold: {}, onToggleItalic: {},
+            onToggleStrikethrough: {}, onToggleInlineCode: {}, onApplyHighlight: { _ in },
+            onToggleBullet: {}, onToggleOrdered: {}, onToggleChecklist: {}, onOutdent: {}, onIndent: {},
+            onToggleBlockquote: {}, onInsertCallout: { _ in }, onInsertLink: {},
+            onInsertSnippet: { _ in }, onInsertWikilink: {}, onInsertTimestamp: {}, onChangeToolbarMode: { _ in }
+        )
+        let divToolbar = MarkdownEditingToolbarView(actions: dummyActions)
+        divToolbar.applyPreferences(EditingToolbarPreferences(
+            mode: .top,
+            showUndoRedoGroup: true,
+            showHeadingsGroup: false,
+            showInlineFormatGroup: true,
+            showListsGroup: false,
+            showBlocksInsertGroup: true
+        ))
+        if let scroll = divToolbar.subviews.first(where: { $0 is NSScrollView }) as? NSScrollView,
+           let stack = scroll.documentView?.subviews.first(where: { $0 is NSStackView }) as? NSStackView {
+            let visibleDividers = stack.arrangedSubviews.filter { !($0 is NSButton) && !$0.isHidden }
+            expectEqual(visibleDividers.count, 2, "M4-08: 3 visible groups separated by 2 dividers (got \(visibleDividers.count))")
+        } else {
+            expect(false, "M4-08: could not inspect toolbar stack subviews")
+        }
+
+        // M4-09: Deallocating floating toolbar detaches child panel from parent window
+        let parentHost = NSWindow(
+            contentRect: NSRect(x: -4000, y: -4000, width: 420, height: 300),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        parentHost.orderFront(nil)
+        do {
+            let ephemeralFloating = MarkdownFloatingSelectionToolbar(actions: dummyActions)
+            ephemeralFloating.show(
+                above: NSRect(x: -3500, y: -3500, width: 120, height: 18),
+                state: ObsidianMarkdownEngine.ActiveFormatState(),
+                parentWindow: parentHost
+            )
+            expectEqual(parentHost.childWindows?.count ?? 0, 1, "M4-09: floating toolbar attached to parentWindow")
+        }
+        expectEqual(parentHost.childWindows?.count ?? 0, 0, "M4-09: deinit detaches floating toolbar child window")
+        parentHost.orderOut(nil)
+
+        // M4-10: MarkdownSummaryRenderer handles escaped backslash before * and CRLF vault header
+        let renderedEscaped = MarkdownSummaryRenderer.render(markdown: "\\\\*italic*")
+        expectEqual(renderedEscaped.string, "\\italic", "M4-10: \\\\*italic* renders literal backslash + italic text")
+        if renderedEscaped.length >= 2,
+           let italicFont = renderedEscaped.attribute(.font, at: 1, effectiveRange: nil) as? NSFont {
+            expect(NSFontManager.shared.traits(of: italicFont).contains(.italicFontMask), "M4-10: text after \\\\ is italicized")
+        } else {
+            expect(false, "M4-10: missing italic font attribute")
+        }
+        let crlfExtracted = MarkdownSummaryRenderer.extractSummary(from: "/tmp/note.md\r\n\r\n## Heading")
+        expectEqual(crlfExtracted.vaultPath, "/tmp/note.md", "M4-10: extractSummary handles CRLF separator")
+        expectEqual(crlfExtracted.markdown, "## Heading", "M4-10: extractSummary strips CRLF header cleanly")
+
+        // M4-15: CRLF and bare CR line endings preserved cleanly across multi-line editing helpers
+        let crlfTwoLines = "one\r\ntwo"
+        let crlfDel = ObsidianMarkdownEngine.deleteCurrentLines(in: crlfTwoLines, selectedRange: NSRange(location: 6, length: 0))
+        expectEqual(apply(crlfTwoLines, crlfDel), "one", "M4-15: deleteCurrentLines on CRLF removes \\r\\n before final line without leaving dangling \\r")
+
+        let crThreeLines = "one\rtwo\rthree"
+        if let crMoveUp = ObsidianMarkdownEngine.moveLines(in: crThreeLines, selectedRange: NSRange(location: 5, length: 0), up: true) {
+            expectEqual(apply(crThreeLines, crMoveUp), "two\rone\rthree", "M4-15: moveLines up preserves bare \\r and does not merge lines")
+        } else {
+            expect(false, "M4-15: expected moveLines up on bare \\r text")
+        }
+        if let crMoveDown = ObsidianMarkdownEngine.moveLines(in: crThreeLines, selectedRange: NSRange(location: 1, length: 0), up: false) {
+            expectEqual(apply(crThreeLines, crMoveDown), "two\rone\rthree", "M4-15: moveLines down preserves bare \\r")
+        } else {
+            expect(false, "M4-15: expected moveLines down on bare \\r text")
+        }
+
+        let crlfList = "a\r\nb"
+        if let crlfTab = ObsidianMarkdownEngine.handleTab(in: crlfList, selectedRange: NSRange(location: 0, length: crlfList.utf16.count), isShift: false) {
+            expectEqual(apply(crlfList, crlfTab), "  a\r\n  b", "M4-15: handleTab preserves \\r\\n line endings")
+        } else {
+            expect(false, "M4-15: expected handleTab on CRLF multi-line")
+        }
+        let crHeading = ObsidianMarkdownEngine.setHeadingLevel(2, in: "a\rb", selectedRange: NSRange(location: 0, length: 3))
+        expectEqual(apply("a\rb", crHeading), "## a\r## b", "M4-15: setHeadingLevel handles bare \\r line endings")
+        let crCheck = ObsidianMarkdownEngine.toggleCheckboxLines(in: "a\rb", selectedRange: NSRange(location: 0, length: 3))
+        expectEqual(apply("a\rb", crCheck), "- [ ] a\r- [ ] b", "M4-15: toggleCheckboxLines handles bare \\r line endings")
+        let crBullet = ObsidianMarkdownEngine.toggleBlockPrefix(.bullet, in: "a\rb", selectedRange: NSRange(location: 0, length: 3))
+        expectEqual(apply("a\rb", crBullet), "- a\r- b", "M4-15: toggleBlockPrefix handles bare \\r line endings")
+        let crCallout = ObsidianMarkdownEngine.insertCallout(type: "note", in: "a\r\nb", selectedRange: NSRange(location: 0, length: 4))
+        expectEqual(apply("a\r\nb", crCallout), "> [!note] \r\n> a\r\n> b", "M4-15: insertCallout preserves \\r\\n line endings")
+
+        // M4-16: Multi-line %% comment block closes when %% ends a non-empty line
+        let commentEndDoc = ObsidianMarkdownEngine.parse(text: "%%\nsecret text %%\nvisible paragraph")
+        expectEqual(commentEndDoc.commentBlocks.count, 1, "M4-16: comment block closes on trailing %%")
+        if case .paragraph = commentEndDoc.lines[2].blockKind {
+            expect(true, "M4-16: line after 'secret text %%' parses as paragraph")
+        } else {
+            expect(false, "M4-16: line after 'secret text %%' should be paragraph, got \(commentEndDoc.lines[2].blockKind)")
+        }
+
+        // M4-17: Multiple $$...$$ spans on one line are not misclassified as a single .mathFence block
+        let multiMathDoc = ObsidianMarkdownEngine.parse(text: "$$a$$ + $$b$$\n# Heading")
+        expectEqual(multiMathDoc.mathBlocks.count, 0, "M4-17: '$$a$$ + $$b$$' is not misclassified as a single mathFence block")
+        if case .paragraph = multiMathDoc.lines[0].blockKind {
+            expect(true, "M4-17: '$$a$$ + $$b$$' stays paragraph")
+        } else {
+            expect(false, "M4-17: '$$a$$ + $$b$$' should be paragraph, got \(multiMathDoc.lines[0].blockKind)")
+        }
+
+        // M4-18: MarkdownSummaryRenderer handles ***bold-italic*** nested inside *italic*
+        let nestedItalicBold = MarkdownSummaryRenderer.render(markdown: "*a ***b*** c*")
+        expectEqual(nestedItalicBold.string, "a b c", "M4-18: '*a ***b*** c*' strips all marker asterisks cleanly")
+        if nestedItalicBold.length == 5 {
+            let fontA = nestedItalicBold.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+            let fontB = nestedItalicBold.attribute(.font, at: 2, effectiveRange: nil) as? NSFont
+            let fontC = nestedItalicBold.attribute(.font, at: 4, effectiveRange: nil) as? NSFont
+            let fm = NSFontManager.shared
+            expect(fontA.map { fm.traits(of: $0).contains(.italicFontMask) } ?? false, "M4-18: 'a ' is italic")
+            expect(fontB.map { fm.traits(of: $0).contains([.boldFontMask, .italicFontMask]) } ?? false, "M4-18: 'b' is bold+italic")
+            expect(fontC.map { fm.traits(of: $0).contains(.italicFontMask) } ?? false, "M4-18: ' c' is italic")
+        } else {
+            expect(false, "M4-18: unexpected rendered length \(nestedItalicBold.length)")
+        }
+
+        // G2C2-01: MarkdownSummaryRenderer handles ***bold-italic*** nested inside **bold** and ***a** b*
+        let nestedBoldWithBoldItalic = MarkdownSummaryRenderer.render(markdown: "**a ***b*** c**")
+        expectEqual(nestedBoldWithBoldItalic.string, "a b c", "G2C2-01: '**a ***b*** c**' strips all marker asterisks cleanly")
+        if nestedBoldWithBoldItalic.length == 5 {
+            let fontA = nestedBoldWithBoldItalic.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+            let fontB = nestedBoldWithBoldItalic.attribute(.font, at: 2, effectiveRange: nil) as? NSFont
+            let fontC = nestedBoldWithBoldItalic.attribute(.font, at: 4, effectiveRange: nil) as? NSFont
+            let fm = NSFontManager.shared
+            expect(fontA.map { fm.traits(of: $0).contains(.boldFontMask) && !fm.traits(of: $0).contains(.italicFontMask) } ?? false, "G2C2-01: 'a ' is bold")
+            expect(fontB.map { fm.traits(of: $0).contains([.boldFontMask, .italicFontMask]) } ?? false, "G2C2-01: 'b' is bold+italic")
+            expect(fontC.map { fm.traits(of: $0).contains(.boldFontMask) && !fm.traits(of: $0).contains(.italicFontMask) } ?? false, "G2C2-01: ' c' is bold")
+        }
+
+        let boldThenItalicRun = MarkdownSummaryRenderer.render(markdown: "***a** b*")
+        expectEqual(boldThenItalicRun.string, "a b", "G2C2-01: '***a** b*' strips all marker asterisks cleanly")
+        if boldThenItalicRun.length == 3 {
+            let fontA = boldThenItalicRun.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+            let fontB = boldThenItalicRun.attribute(.font, at: 2, effectiveRange: nil) as? NSFont
+            let fm = NSFontManager.shared
+            expect(fontA.map { fm.traits(of: $0).contains([.boldFontMask, .italicFontMask]) } ?? false, "G2C2-01: 'a' is bold+italic")
+            expect(fontB.map { fm.traits(of: $0).contains(.italicFontMask) && !fm.traits(of: $0).contains(.boldFontMask) } ?? false, "G2C2-01: ' b' is italic")
+        }
+
+        // G2C2-02: ObsidianMarkdownEngine / LectureDocumentExporter nested emphasis does not split mid-span *** runs into literal asterisks
+        let exportOpts = LectureExportOptions(
+            format: .pdf,
+            includeNotes: true,
+            includeSummary: false,
+            includeTranscript: false,
+            combineIntoSingleDocument: true,
+            includeHeaderMetadata: false,
+            includeTimestamps: false
+        )
+        for (md, expectedPlain) in [("*a ***b*** c*", "My Notes\na b c\n"), ("**a ***b*** c**", "My Notes\na b c\n"), ("***a** b*", "My Notes\na b\n")] {
+            let payload = LectureExportPayload(
+                title: "Nested",
+                spaceName: nil,
+                date: Date(),
+                durationSeconds: nil,
+                notesMarkdown: md,
+                summaryMarkdown: "",
+                transcriptText: "",
+                timedTranscriptSegments: nil
+            )
+            let exported = LectureDocumentExporter.buildAttributedDocument(payload: payload, sections: [.notes], options: exportOpts)
+            expectEqual(exported.string, expectedPlain, "G2C2-02: export '\(md)' strips nested emphasis markers cleanly")
+        }
     }
 }

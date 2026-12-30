@@ -20,7 +20,7 @@ Wondernotes works on:
 ## Step 1: Download and Install Wondernotes
 
 1. Go to the [Wondernotes Latest Release](https://github.com/hotonyhi-ui/Wondernotes/releases/latest) page.
-2. Scroll down to **Assets** and click the file ending in **`.dmg`** (for example, `Wondernotes-1.2.0-macos-arm64.dmg`).
+2. Scroll down to **Assets** and click the file ending in **`.dmg`** (for example, `Wondernotes-1.4.0-macos-arm64.dmg`).
 3. Wait for the download to finish, then open your **Downloads** folder and double-click the `.dmg` file.
 4. A small window will open showing the **Wondernotes** icon and an **Applications** folder. **Drag the Wondernotes icon onto the Applications folder.**
 5. Close that window. If you see a Wondernotes drive icon on your Desktop or in the Finder sidebar, you can right-click it and click **Eject**.

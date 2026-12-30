@@ -82,7 +82,9 @@ enum TranscriptWordAligner {
         transcript: String,
         audioURL: URL
     ) -> (tokens: [TranscriptWordToken], source: String)? {
-        guard FileManager.default.fileExists(atPath: sidecarURL.path),
+        guard let values = try? sidecarURL.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey]),
+              values.isSymbolicLink != true,
+              values.isRegularFile == true,
               let data = try? Data(contentsOf: sidecarURL),
               let cached = try? JSONDecoder().decode(CachedWordAlignment.self, from: data),
               cached.version == cacheVersion,
@@ -135,7 +137,12 @@ enum TranscriptWordAligner {
         )
         let encoder = JSONEncoder()
         guard let data = try? encoder.encode(payload) else { return }
-        try? data.write(to: sidecarURL, options: .atomic)
+        do {
+            try data.write(to: sidecarURL, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: sidecarURL.path)
+        } catch {
+            // Best-effort cache write
+        }
     }
 
     // MARK: - Forced Alignment via On-Device SpeechTranscriber
@@ -585,7 +592,9 @@ enum TranscriptWordAligner {
         let m = tTokens.count
         let n = rUnits.count
         guard m > 0, n > 0 else { return [] }
-        let band = min(500, max(120, abs(m - n) / 4 + 80))
+        let minBridgeBand = (n / max(1, m)) + 2
+        let fullCoverBand = (m <= 128) ? max(m, n) : 0
+        let band = min(max(m, n), max(fullCoverBand, minBridgeBand, min(500, max(120, abs(m - n) / 4 + 80))))
 
         // Use two rolling rows for DP scores and a compact UInt8 table for traceback.
         let negInf = Int.min / 4
@@ -765,18 +774,21 @@ enum TranscriptWordAligner {
 
         guard let file = try? AVAudioFile(forReading: audioURL) else { return [] }
         let sr = file.processingFormat.sampleRate
-        guard sr > 0 else { return [] }
+        guard sr.isFinite && sr > 0 else { return [] }
+        let safeDuration = (duration.isFinite && duration > 0) ? duration : 0
         let winSec = 0.1
         let winFrames = AVAudioFrameCount(max(1, sr * winSec))
         guard let buf = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: winFrames) else { return [] }
 
         var rmsWindows: [(start: Double, end: Double, rms: Double)] = []
-        var cursor = 0.0
+        var totalFramesRead: Int64 = 0
         do {
             while file.framePosition < file.length {
                 try file.read(into: buf, frameCount: winFrames)
                 if buf.frameLength == 0 { break }
-                let dur = Double(buf.frameLength) / sr
+                let startSec = Double(totalFramesRead) / sr
+                totalFramesRead += Int64(buf.frameLength)
+                let endSec = Double(totalFramesRead) / sr
                 let count = Int(buf.frameLength)
                 var sumSq = 0.0
                 let channelCount = Int(buf.format.channelCount)
@@ -786,18 +798,20 @@ enum TranscriptWordAligner {
                         let ch = floatChannels[c]
                         for i in 0..<count {
                             let v = Double(ch[i])
-                            sumSq += v * v
+                            if v.isFinite {
+                                sumSq += v * v
+                                totalSamples += 1
+                            }
                         }
                     }
-                    totalSamples = count * channelCount
                 }
                 let rms = totalSamples > 0 ? sqrt(sumSq / Double(totalSamples)) : 0.0
-                rmsWindows.append((cursor, cursor + dur, rms))
-                cursor += dur
+                rmsWindows.append((startSec, endSec, rms))
             }
         } catch {
             return []
         }
+        let cursor = Double(totalFramesRead) / sr
         guard !rmsWindows.isEmpty else { return [] }
 
         let sortedRMS = rmsWindows.map(\.rms).sorted()
@@ -814,13 +828,13 @@ enum TranscriptWordAligner {
             }
         }
         if intervals.isEmpty {
-            let fallbackDur = max(duration, cursor)
-            guard fallbackDur > 0 else { return [] }
+            let fallbackDur = max(safeDuration, cursor)
+            guard fallbackDur.isFinite && fallbackDur > 0 else { return [] }
             intervals = [(0, fallbackDur)]
         }
 
         let totalActiveTime = intervals.reduce(0.0) { $0 + ($1.end - $1.start) }
-        guard totalActiveTime > 0 else { return [] }
+        guard totalActiveTime.isFinite && totalActiveTime > 0 else { return [] }
 
         let nsText = transcript as NSString
         let weights = ranges.map { range -> Double in
@@ -829,36 +843,48 @@ enum TranscriptWordAligner {
         }
         let totalWeight = max(1.0, weights.reduce(0, +))
 
-        func mapActiveOffsetWithInterval(_ activeOffset: Double) -> (time: Double, intervalEnd: Double) {
+        func mapStartOffsetWithInterval(_ activeOffset: Double) -> (time: Double, intervalEnd: Double) {
             var remaining = max(0, min(totalActiveTime, activeOffset))
-            for iv in intervals {
+            for (idx, iv) in intervals.enumerated() {
                 let len = iv.end - iv.start
-                if remaining <= len {
-                    return (iv.start + remaining, iv.end)
+                let isLast = idx == intervals.count - 1
+                if (isLast && remaining <= len) || (!isLast && remaining + 1e-6 < len) {
+                    return (iv.start + min(len, remaining), iv.end)
                 }
-                remaining -= len
+                remaining = max(0, remaining - len)
             }
             let lastEnd = intervals.last?.end ?? totalActiveTime
             return (lastEnd, lastEnd)
         }
 
-        func mapActiveOffset(_ activeOffset: Double) -> Double {
-            mapActiveOffsetWithInterval(activeOffset).time
+        func mapEndOffset(_ activeOffset: Double) -> Double {
+            var remaining = max(0, min(totalActiveTime, activeOffset))
+            for iv in intervals {
+                let len = iv.end - iv.start
+                if remaining <= len {
+                    return iv.start + remaining
+                }
+                remaining -= len
+            }
+            return intervals.last?.end ?? totalActiveTime
         }
 
         var tokens: [TranscriptWordToken] = []
         tokens.reserveCapacity(ranges.count)
         var accWeight = 0.0
+        var prevStart = 0.0
         for (idx, range) in ranges.enumerated() {
             let startFrac = accWeight / totalWeight
             accWeight += weights[idx]
             let endFrac = accWeight / totalWeight
-            let startMapped = mapActiveOffsetWithInterval(startFrac * totalActiveTime)
-            let rawEnd = mapActiveOffset(endFrac * totalActiveTime)
+            let startMapped = mapStartOffsetWithInterval(startFrac * totalActiveTime)
+            let rawEnd = mapEndOffset(endFrac * totalActiveTime)
             let clampedEnd = min(startMapped.intervalEnd, max(startMapped.time + 0.02, rawEnd))
-            let s = clampedEnd > startMapped.time ? startMapped.time : max(0, clampedEnd - 0.001)
+            let rawStart = clampedEnd > startMapped.time ? startMapped.time : max(0, clampedEnd - 0.001)
+            let s = max(prevStart, rawStart)
             let e = max(s + 0.001, clampedEnd)
             tokens.append(TranscriptWordToken(start: s, end: e, utf16Range: range, cueIndex: 0))
+            prevStart = s
         }
         return tokens
     }

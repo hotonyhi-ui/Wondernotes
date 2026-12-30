@@ -22,6 +22,9 @@ struct LiveStreamingTests {
         testNemotronLiveSelection()
         testGeminiLiveCatalog()
         testRealtimeRepoSuggestion()
+        testPCMWriterDeinitClosesFD()
+        testDownloaderDeallocatesWithoutRetainCycle()
+        testHuggingFaceInspectorValidation()
         if failed > 0 {
             fputs("FAILED: \(failed) failed, \(passed) passed\n", stderr)
             exit(1)
@@ -266,5 +269,123 @@ struct LiveStreamingTests {
             HuggingFaceModelInspector.suggestRuntime(repoID: "ggml-org/cohere-transcribe-2.0-GGUF", firstFile: nil).runtime == "llama_audio_transcriptions",
             "Cohere stays on the transcriptions runtime"
         )
+    }
+
+    private static func testPCMWriterDeinitClosesFD() {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ln-pcm-fd-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let beforeFDs = (try? FileManager.default.contentsOfDirectory(atPath: "/dev/fd").count) ?? 0
+        autoreleasepool {
+            let rec = tmp.appendingPathComponent("leak-check.m4a")
+            let writer = LivePCMWriter(alongside: rec)
+            expect(writer != nil, "LivePCMWriter opens sidecar")
+            // Intentionally drop without calling close()
+        }
+        let afterFDs = (try? FileManager.default.contentsOfDirectory(atPath: "/dev/fd").count) ?? 0
+        expect(afterFDs <= beforeFDs, "LivePCMWriter deinit closes file descriptor (before=\(beforeFDs), after=\(afterFDs))")
+
+        let rec2 = tmp.appendingPathComponent("perm-check.m4a")
+        if let writer2 = LivePCMWriter(alongside: rec2) {
+            writer2.close()
+            let attrs = try? FileManager.default.attributesOfItem(atPath: writer2.url.path)
+            let perms = (attrs?[.posixPermissions] as? NSNumber)?.intValue
+            expect(perms == 0o600, "LivePCMWriter enforces 0o600 permissions, got \(String(describing: perms))")
+        }
+    }
+
+    private static func testDownloaderDeallocatesWithoutRetainCycle() {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ln-dl-cycle-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let catalogURL = tmp.appendingPathComponent("empty.json")
+        try? Data(#"{"version":1,"languages":[],"models":[]}"#.utf8).write(to: catalogURL)
+        let catalog = ASRModelCatalog(
+            catalogURL: catalogURL,
+            modelsRootURL: tmp.appendingPathComponent("models", isDirectory: true),
+            customModelsFileURL: tmp.appendingPathComponent("custom.json")
+        )
+        let model = ASRModelSpec(
+            id: "cycle-test", name: "Cycle Test", shortName: "Cycle", kind: .local,
+            runtime: "whisper_cpp", provider: nil, apiModel: nil, serverKey: nil, port: nil,
+            modelDir: "cycle-test", promptStyle: nil, chunkSeconds: nil,
+            files: [ASRModelFileSpec(filename: "m.bin", role: "model", url: "https://huggingface.co/o/r/resolve/main/m.bin", sizeBytes: 100, sha256: nil)],
+            supportedLanguages: ["*"], fastLiveEligible: true, diskSizeBytes: 100, downloadable: true, summary: "test"
+        )
+
+        weak var weakIdleDownloader: ASRModelDownloader?
+        autoreleasepool {
+            let idleDownloader = ASRModelDownloader(catalog: catalog)
+            weakIdleDownloader = idleDownloader
+        }
+        expect(weakIdleDownloader == nil, "idle ASRModelDownloader deallocates cleanly without initializing session in deinit")
+
+        weak var weakDownloader: ASRModelDownloader?
+        autoreleasepool {
+            let downloader = ASRModelDownloader(catalog: catalog)
+            weakDownloader = downloader
+            downloader.download(model: model)
+            Thread.sleep(forTimeInterval: 0.05)
+            downloader.cancel(modelID: model.id)
+        }
+        Thread.sleep(forTimeInterval: 0.05)
+        expect(weakDownloader == nil, "ASRModelDownloader does not leak via URLSession delegate retain cycle")
+
+        expect(ASRModelDownloader.isSafeRedirectURL(URL(string: "https://fc-cdn.huggingface.co/model.gguf")!),
+               "isSafeRedirectURL allows HTTPS domain names starting with fc")
+        expect(ASRModelDownloader.isSafeRedirectURL(URL(string: "https://fd-edge.huggingface.co/model.gguf")!),
+               "isSafeRedirectURL allows HTTPS domain names starting with fd")
+        expect(!ASRModelDownloader.isSafeRedirectURL(URL(string: "https://[fc00::1]/model.gguf")!),
+               "isSafeRedirectURL blocks IPv6 ULA fc00::/7")
+        expect(!ASRModelDownloader.isSafeRedirectURL(URL(string: "https://[::ffff:127.0.0.1]/model.gguf")!),
+               "isSafeRedirectURL blocks IPv4-mapped IPv6 loopback")
+        for blocked in [
+            "https://[::]/model.gguf",
+            "https://[0:0:0:0:0:0:0:0]/model.gguf",
+            "https://[0000::1]/model.gguf",
+            "https://[0:0:0:0:0:ffff:127.0.0.1]/model.gguf",
+            "https://[0:0:0:0:0:ffff:169.254.169.254]/model.gguf",
+            "https://[fe81::1]/model.gguf",
+            "https://localhost./model.gguf",
+            "https://2130706433/model.gguf",
+            "https://0x7f000001/model.gguf",
+            "https://0177.0.0.1/model.gguf",
+            "https://[::ffff:0:169.254.169.254]/model.gguf",
+            "https://[::ffff:0:127.0.0.1]/model.gguf",
+            "https://[2002:a9fe:a9fe::1]/model.gguf",
+            "https://[2002:7f00:1::1]/model.gguf",
+            "https://[2001::1]/model.gguf",
+            "https://api.example.com:65536/model.gguf",
+            "https://api.example.com:0/model.gguf",
+        ] {
+            if let url = URL(string: blocked) {
+                expect(!ASRModelDownloader.isSafeRedirectURL(url),
+                       "isSafeRedirectURL blocks obfuscated/special redirect host: \(blocked)")
+            }
+        }
+    }
+
+    private static func testHuggingFaceInspectorValidation() {
+        expect(
+            HuggingFaceModelInspector.normalizeRepoID("https://user:pass@huggingface.co/owner/repo") == nil,
+            "normalizeRepoID rejects URLs with embedded credentials"
+        )
+        expect(
+            HuggingFaceModelInspector.normalizeRepoID("huggingface.co/owner/repo") == "owner/repo",
+            "normalizeRepoID strips schemeless huggingface.co host prefix"
+        )
+        let badFilenameJSON = """
+        {"siblings":[{"rfilename":"subdir/ .gguf","size":100},{"rfilename":"good-Q4_K_M.gguf","size":200}]}
+        """
+        if let parsed = try? HuggingFaceModelInspector.parseInspectionResponse(data: Data(badFilenameJSON.utf8), repoID: "owner/repo") {
+            expect(parsed.ggufWeights.count == 1 && parsed.ggufWeights[0].rfilename == "good-Q4_K_M.gguf",
+                   "parseInspectionResponse skips filenames with whitespace-padded segments")
+        } else {
+            expect(false, "parseInspectionResponse parses valid weight alongside invalid segment")
+        }
     }
 }

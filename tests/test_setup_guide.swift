@@ -249,9 +249,78 @@ enum SetupGuideTests {
             expect(results == [.dismissed], "Help-menu sheet dismisses cleanly on triggerSkipOrCancel")
         }
 
+        // 8. triggerAllowAndOpenSettings should NOT open System Settings if requestAccess returns true
+        do {
+            var openSettingsCount = 0
+            let env = ScreenRecordingPermissionEnvironment(
+                isGranted: { false },
+                requestAccess: { true },
+                openSystemSettings: { openSettingsCount += 1 }
+            )
+            let controller = SetupGuideSheetController(
+                mode: .recordingPermissionRequired(startRecordingAfterGrant: true),
+                permissionEnv: env,
+                onComplete: { _ in }
+            )
+            controller.triggerAllowAndOpenSettings()
+            expect(
+                openSettingsCount == 0,
+                "Allow & Open does not launch System Settings when requestAccess returns true"
+            )
+        }
+
+        // 9. Long localized strings across all 7 locales must not crush buttons or clip badge
+        do {
+            defer { L10n.languageCodeOverride = nil }
+            let locales = ["en", "zh-Hant", "zh-Hans", "ja", "ko", "es", "fr"]
+            let env = ScreenRecordingPermissionEnvironment(
+                isGranted: { false },
+                requestAccess: { false },
+                openSystemSettings: {}
+            )
+            for code in locales {
+                L10n.languageCodeOverride = code
+                for mode: SetupGuideMode in [
+                    .firstRunWelcome,
+                    .recordingPermissionRequired(startRecordingAfterGrant: false),
+                ] {
+                    let controller = SetupGuideSheetController(
+                        mode: mode,
+                        permissionEnv: env,
+                        onComplete: { _ in }
+                    )
+                    if let contentView = controller.window?.contentView {
+                        contentView.layoutSubtreeIfNeeded()
+                        let buttons = allGuideButtons(in: contentView)
+                        expect(!buttons.isEmpty, "setup guide (\(code)) renders action buttons")
+                        for button in buttons {
+                            let intrinsicWidth = button.intrinsicContentSize.width
+                            expect(
+                                button.frame.width >= intrinsicWidth - 0.5,
+                                "button '\(button.title)' in \(code) (\(mode)) is not compressed (frame=\(button.frame.width), intrinsic=\(intrinsicWidth))"
+                            )
+                            expect(
+                                button.frame.maxX <= contentView.bounds.width + 0.5,
+                                "button '\(button.title)' in \(code) (\(mode)) fits within contentView width"
+                            )
+                        }
+                    } else {
+                        expect(false, "setup guide (\(code)) window has contentView")
+                    }
+                }
+            }
+        }
+
         print("SetupGuideTests: \(passed) passed, \(failed) failed")
         if failed > 0 {
             exit(1)
         }
+    }
+
+    private static func allGuideButtons(in view: NSView) -> [NSButton] {
+        var out: [NSButton] = []
+        if let button = view as? NSButton { out.append(button) }
+        for sub in view.subviews { out.append(contentsOf: allGuideButtons(in: sub)) }
+        return out
     }
 }

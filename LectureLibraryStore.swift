@@ -154,7 +154,7 @@ final class LectureLibraryStore {
 
     private static let currentSchemaVersion = 1
     private static let lectureStampRegex = try! NSRegularExpression(
-        pattern: #"^lecture-\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}"#
+        pattern: #"^(lecture-\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})(?:-\d+)?$"#
     )
     private static let stampFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -191,7 +191,8 @@ final class LectureLibraryStore {
     func loadAndReconcile() {
         let fm = FileManager.default
         if fm.fileExists(atPath: libraryURL.path) {
-            if let snapshot = readSnapshot(from: libraryURL) {
+            if isRegularNonSymlinkFile(at: libraryURL),
+               let snapshot = readSnapshot(from: libraryURL) {
                 spaces = snapshot.spaces
                 lectures = snapshot.lectures
             } else {
@@ -717,7 +718,7 @@ final class LectureLibraryStore {
         guard let fileURL = url(forFileName: fileName) else {
             return false
         }
-        return FileManager.default.fileExists(atPath: fileURL.path)
+        return isRegularNonSymlinkFile(at: fileURL)
     }
 
     private func hasAnyExistingLocalFile(_ record: LectureRecord) -> Bool {
@@ -796,7 +797,8 @@ final class LectureLibraryStore {
     private static func parseLectureDate(fromStem stem: String) -> Date? {
         let nsRange = NSRange(stem.startIndex..<stem.endIndex, in: stem)
         guard let match = lectureStampRegex.firstMatch(in: stem, range: nsRange),
-              let range = Range(match.range, in: stem) else {
+              match.numberOfRanges > 1,
+              let range = Range(match.range(at: 1), in: stem) else {
             return nil
         }
         return stampFormatter.date(from: String(stem[range]))
@@ -828,10 +830,11 @@ final class LectureLibraryStore {
                 }
             }
             guard !discovered.isEmpty else { return }
+            let resolvedDurations = discovered
             await MainActor.run { [weak self] in
                 guard let self, self.durationProbeGeneration == generation else { return }
                 var changed = false
-                for item in discovered {
+                for item in resolvedDurations {
                     guard let index = self.lectures.firstIndex(where: { $0.id == item.lectureID }),
                           self.lectures[index].durationSeconds <= 0,
                           self.lectures[index].audioFileName == item.audioFileName else {

@@ -32,7 +32,7 @@ Wondernotes (formerly Lecture Notes) is a native macOS Swift/AppKit app (`com.to
 - **Screen & System Audio Recording** permission for Wondernotes
 - Optional: Apple Intelligence turned on (in **System Settings → Apple Intelligence & Siri**) for on-device summaries
 
-*Xcode 27 (Swift 6.4) and Python 3 are only needed if you build Wondernotes from source.*
+*Xcode 27 (Swift 6.4+) and Python 3 are only needed if you build Wondernotes from source.*
 
 ## Advanced & Developer Setup
 
@@ -80,11 +80,11 @@ This project is built with `build.sh` and `swiftc`. There is no `.xcodeproj` or 
 ```bash
 git clone https://github.com/hotonyhi-ui/Wondernotes.git
 cd Wondernotes
-./build.sh
+SIGN_IDENTITY=- ./build.sh
 open "Wondernotes.app"
 ```
 
-`build.sh` compiles the Swift helpers with `swiftc -O`, copies them into `Wondernotes.app`, and signs the bundle. The current script signs with the local identity `Lecture Notes Local Signing`. A public source build should use ad-hoc signing unless you have your own Developer ID certificate.
+`build.sh` compiles the Swift helpers with `swiftc -O`, copies them into `Wondernotes.app`, and signs the bundle. By default it signs with the local identity `Lecture Notes Local Signing`; pass `SIGN_IDENTITY=-` for ad-hoc signing when building from a public checkout unless you have your own Developer ID certificate.
 
 Grant **Screen & System Audio Recording** to `Wondernotes.app` in **System Settings → Privacy & Security**.
 

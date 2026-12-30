@@ -36,6 +36,7 @@ struct LectureDocumentExporterTests {
         runDOCXExportTests()
         runCombinedAndSeparateWriteTests()
         runSheetRenderingTests()
+        runAuditRegressionTests()
 
         if failed > 0 {
             fputs("FAILED: \(failed) failed, \(passed) passed\n", stderr)
@@ -314,5 +315,54 @@ struct LectureDocumentExporterTests {
                 expect(false, "failed to render export sheet in \(appearanceName.rawValue)")
             }
         }
+    }
+
+    @MainActor
+    private static func runAuditRegressionTests() {
+        // M4-11: Footnote definition must not emit double colon '[^1]::'
+        var fnPayload = samplePayload(includeSummary: false)
+        fnPayload.notesMarkdown = "Claim[^1]\n\n[^1]: Proof details"
+        let fnOpts = LectureExportOptions(
+            format: .pdf,
+            includeNotes: true,
+            includeSummary: false,
+            includeTranscript: false,
+            combineIntoSingleDocument: true,
+            includeHeaderMetadata: false,
+            includeTimestamps: false
+        )
+        let fnAttr = LectureDocumentExporter.buildAttributedDocument(payload: fnPayload, sections: [.notes], options: fnOpts)
+        expect(fnAttr.string.contains("[^1]: Proof details"), "M4-11: footnote renders with single colon")
+        expect(!fnAttr.string.contains("[^1]::"), "M4-11: footnote does not emit double colon '[^1]::'")
+
+        // M4-12: Whitespace-only timed transcript segments count as empty
+        let wsTranscriptPayload = LectureExportPayload(
+            title: "Empty Segments",
+            spaceName: nil,
+            date: Date(),
+            durationSeconds: nil,
+            notesMarkdown: "Notes here",
+            summaryMarkdown: "",
+            transcriptText: "",
+            timedTranscriptSegments: [TranscriptTimedSegment(start: 0, end: 2, text: "   \n  ")]
+        )
+        expect(!wsTranscriptPayload.hasContent(for: .transcript), "M4-12: whitespace-only timed segments treated as empty")
+
+        // M4-13: Angle-bracket link URL containing spaces survives export as clickable .link; empty mailto: dropped
+        var linkPayload = samplePayload(includeSummary: false)
+        linkPayload.notesMarkdown = "[Guide](<https://example.com/my guide.pdf>) and [BadMail](mailto:)"
+        let linkAttr = LectureDocumentExporter.buildAttributedDocument(payload: linkPayload, sections: [.notes], options: fnOpts)
+        var exportedLinks: [URL] = []
+        linkAttr.enumerateAttribute(.link, in: NSRange(location: 0, length: linkAttr.length), options: []) { value, _, _ in
+            if let url = value as? URL { exportedLinks.append(url) }
+        }
+        expect(exportedLinks.contains(where: { $0.absoluteString == "https://example.com/my%20guide.pdf" }), "M4-13: angle-bracket URL with space keeps clickable link")
+        expect(!exportedLinks.contains(where: { $0.scheme?.lowercased() == "mailto" }), "M4-13: empty mailto: link is dropped")
+
+        // M4-14: formatDuration clamps huge finite Double values safely without crashing
+        let hugeFormatted = LectureDocumentExporter.formatDuration(1e20)
+        expect(!hugeFormatted.isEmpty, "M4-14: formatDuration(1e20) returns non-empty string without trapping")
+        let hugeNegFormatted = LectureDocumentExporter.formatDuration(-1e20)
+        expectEqual(hugeNegFormatted, "00:00", "M4-14: formatDuration(-1e20) clamps safely to 00:00")
     }
 }

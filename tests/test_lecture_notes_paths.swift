@@ -153,6 +153,12 @@ struct LectureNotesPathsTests {
             LectureNotesPaths.resolveHelperPath("a/b", projectRootURL: decoyCheckout, resourcesURL: fakeResources, isBundledApp: true).isEmpty,
             "helper path rejects path separator"
         )
+        let escapingHelper = decoyCheckout.appendingPathComponent("escaped-helper")
+        try? FileManager.default.createSymbolicLink(at: escapingHelper, withDestinationURL: URL(fileURLWithPath: "/bin/sh"))
+        expect(
+            LectureNotesPaths.resolveHelperPath("escaped-helper", projectRootURL: decoyCheckout, resourcesURL: fakeResources, isBundledApp: false).isEmpty,
+            "helper path rejects escaping symlink even when unbundled"
+        )
         let bundledRootFromDecoyCWD = LectureNotesPaths.resolveProjectRoot(
             environment: [:],
             executableURL: fakeApp.appendingPathComponent("Contents/MacOS/lecture-notes-app"),

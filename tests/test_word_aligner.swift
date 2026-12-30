@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 
 @main
@@ -146,6 +147,100 @@ struct WordAlignerTests {
                     expect(false, "could not find '今' in real YUE transcript")
                 }
             }
+        }
+
+        // 6. VAD interval-boundary alignment (word at exact activeOffset boundary lands in next burst)
+        do {
+            let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("ln-vad-test-\(UUID().uuidString)", isDirectory: true)
+            try? FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+            let wavURL = tmpDir.appendingPathComponent("two-bursts.wav")
+            let sr = 16_000.0
+            let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sr, channels: 1, interleaved: false)!
+            let totalFrames = AVAudioFrameCount(10.0 * sr)
+            let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: totalFrames)!
+            buf.frameLength = totalFrames
+            let samples = buf.floatChannelData![0]
+            for i in 0..<Int(totalFrames) {
+                let t = Double(i) / sr
+                if t < 1.0 || t >= 9.0 {
+                    samples[i] = Float(0.3 * sin(2.0 * Double.pi * 440.0 * t))
+                } else {
+                    samples[i] = 0.0
+                }
+            }
+            do {
+                let file = try! AVAudioFile(forWriting: wavURL, settings: format.settings)
+                try! file.write(from: buf)
+            }
+
+            let tokens = TranscriptWordAligner.alignWithAudioEnergyVAD(transcript: "word four", audioURL: wavURL, duration: 10.0)
+            expect(tokens.count == 2, "expected 2 VAD tokens, got \(tokens.count)")
+            if tokens.count == 2 {
+                expect(tokens[0].start < 0.2 && tokens[0].end <= 1.2, "first word maps to first burst [0..1], got [\(tokens[0].start), \(tokens[0].end)]")
+                expect(tokens[1].start >= 8.8, "second word maps to second burst [9..10], got [\(tokens[1].start), \(tokens[1].end)]")
+            }
+        }
+
+        // 7. Banded DP alignment handles extreme length mismatch (short transcript, long reference)
+        do {
+            var refs: [ReferenceTimedWord] = []
+            for i in 0..<2098 {
+                let t = Double(i) * 0.5
+                refs.append(ReferenceTimedWord(start: t, end: t + 0.4, text: "filler\(i)"))
+            }
+            refs.append(ReferenceTimedWord(start: 1049.0, end: 1049.4, text: "hello"))
+            refs.append(ReferenceTimedWord(start: 1049.5, end: 1049.9, text: "world"))
+            let tokens = TranscriptWordAligner.alignTranscript("hello world", to: refs, duration: 1050.0)
+            expect(tokens.count == 2, "short transcript aligns against 2100 reference words, got \(tokens.count)")
+            if tokens.count == 2 {
+                expect(abs(tokens[0].start - 1049.0) < 0.05, "hello aligns at 1049.0s, got \(tokens[0].start)")
+            }
+        }
+
+        // 8. Word alignment cache enforces 0o600 permissions and ignores symlinks
+        do {
+            let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("ln-align-sec-\(UUID().uuidString)", isDirectory: true)
+            try? FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+            let audioURL = tmpDir.appendingPathComponent("sample.m4a")
+            try? Data(repeating: 0x11, count: 128).write(to: audioURL)
+            let cacheURL = tmpDir.appendingPathComponent("sample.txt.words.json")
+            let sample = [TranscriptWordToken(start: 1.0, end: 1.5, utf16Range: NSRange(location: 0, length: 5), cueIndex: 0)]
+            TranscriptWordAligner.saveCachedAlignment(sample, source: "apple-speech", transcript: "Alpha", audioURL: audioURL, to: cacheURL)
+            let attrs = try? FileManager.default.attributesOfItem(atPath: cacheURL.path)
+            let perms = (attrs?[.posixPermissions] as? NSNumber)?.intValue
+            expect(perms == 0o600, "saveCachedAlignment writes 0o600 permissions, got \(String(describing: perms))")
+
+            let link = tmpDir.appendingPathComponent("link.words.json")
+            try? FileManager.default.createSymbolicLink(at: link, withDestinationURL: cacheURL)
+            expect(TranscriptWordAligner.loadCachedAlignment(from: link, transcript: "Alpha", audioURL: audioURL) == nil,
+                   "loadCachedAlignment ignores symlinked sidecar files")
+        }
+
+        // 9. Silent audio with infinite duration must not emit Inf/NaN timestamps
+        do {
+            let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("ln-vad-inf-\(UUID().uuidString)", isDirectory: true)
+            try? FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+            let wavURL = tmpDir.appendingPathComponent("silent.wav")
+            let sr = 16_000.0
+            let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sr, channels: 1, interleaved: false)!
+            let frames = AVAudioFrameCount(0.5 * sr)
+            let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames)!
+            buf.frameLength = frames
+            memset(buf.floatChannelData![0], 0, Int(frames) * MemoryLayout<Float>.size)
+            do {
+                let file = try! AVAudioFile(forWriting: wavURL, settings: format.settings)
+                try! file.write(from: buf)
+            }
+
+            let tokens = TranscriptWordAligner.alignWithAudioEnergyVAD(transcript: "alpha beta", audioURL: wavURL, duration: .infinity)
+            expect(tokens.allSatisfy { $0.start.isFinite && $0.end.isFinite },
+                   "silent audio with duration=.infinity never produces non-finite timestamps (tokens=\(tokens))")
         }
 
         if failed > 0 {

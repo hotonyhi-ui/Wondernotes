@@ -160,6 +160,24 @@ enum NotesDestinationTests {
             to: exportFolder
         )
         expect(skipped == 0, "existing destination notes are not overwritten")
+
+        let batchFolder = tempRoot.appendingPathComponent("batch-dup-notes", isDirectory: true)
+        let batchWritten = NotesDestination.writeLectureNotes(
+            [
+                NotesDestination.LectureNoteExport(fileName: "Lecture.md", contents: "# First\n"),
+                NotesDestination.LectureNoteExport(fileName: "Lecture.md", contents: "# Second\n"),
+            ],
+            to: batchFolder
+        )
+        expect(batchWritten == 2, "same-batch duplicate filenames write conflict-safe second file (got \(batchWritten))")
+        expect(
+            (try? String(contentsOf: batchFolder.appendingPathComponent("Lecture.md"), encoding: .utf8)) == "# First\n",
+            "first same-batch duplicate keeps desired name"
+        )
+        expect(
+            (try? String(contentsOf: batchFolder.appendingPathComponent("Lecture 2.md"), encoding: .utf8)) == "# Second\n",
+            "second same-batch duplicate writes as Lecture 2.md"
+        )
         expect(
             NotesDestination.exportFileName(
                 lectureID: "lecture-2026-12-18_15-48-46",

@@ -189,6 +189,164 @@ struct LectureSidebarMultiselectUITests {
         expect(unselectedMenu?.items.contains(where: { $0.title == "Move to Trash…" }) == true,
                "right-clicking an unselected lecture uses the single-lecture trash title")
 
+        // Regression test: when onSelectLecture synchronously calls sidebar.update(state:) (as in LectureNotesApp),
+        // the right-clicked row must NOT be deallocated before its NSMenu items are invoked.
+        var syncSidebar: SpacesSidebarView?
+        var syncRenamed: [String] = []
+        let liveBehaviorSidebar = SpacesSidebarView(actions: SpacesSidebarActions(
+            onSelectFilter: { _ in },
+            onSearchChanged: { _ in },
+            onNewLecture: {},
+            onCreateSpace: {},
+            onRenameSpace: { _ in },
+            onChangeSpaceColor: { _, _ in },
+            onDeleteSpace: { _ in },
+            onSelectLecture: { id, _ in
+                syncSidebar?.update(state: SpacesSidebarViewState(
+                    spaces: [],
+                    spaceCounts: [:],
+                    allLecturesCount: lectures.count,
+                    activeFilter: .all,
+                    searchQuery: "",
+                    groupedLectures: [(group: .earlier, lectures: lectures)],
+                    selectedLectureID: id,
+                    selectedLectureIDs: [id],
+                    liveBanner: nil
+                ))
+            },
+            onSelectLiveLecture: {},
+            onAssignLectureToSpace: { _, _ in },
+            onRenameLecture: { syncRenamed.append($0) },
+            onRevealLectureAudio: { _ in },
+            onTrashLecture: { _ in },
+            onOpenSettings: {}
+        ))
+        syncSidebar = liveBehaviorSidebar
+        let liveWindow = NSWindow(
+            contentRect: NSRect(x: -4000, y: -4000, width: SpacesSidebarView.preferredWidth, height: 640),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        liveWindow.contentView?.addSubview(liveBehaviorSidebar)
+        weak var weakBravoRow: NSView?
+        let menu: NSMenu? = autoreleasepool {
+            liveBehaviorSidebar.update(state: SpacesSidebarViewState(
+                spaces: [],
+                spaceCounts: [:],
+                allLecturesCount: lectures.count,
+                activeFilter: .all,
+                searchQuery: "",
+                groupedLectures: [(group: .earlier, lectures: lectures)],
+                selectedLectureID: "a",
+                selectedLectureIDs: ["a"],
+                liveBanner: nil
+            ))
+            liveWindow.contentView?.layoutSubtreeIfNeeded()
+            guard let bravoRow = lectureRow(titled: "Bravo lecture", in: liveBehaviorSidebar) else {
+                return nil
+            }
+            weakBravoRow = bravoRow
+            return bravoRow.menu(for: rightClickEvent(on: bravoRow, in: liveWindow))
+        }
+        expect(weakBravoRow != nil, "right-clicked lecture row stays alive after synchronous update(state:) so context menu remains valid")
+        if let menu {
+            // Real AppKit dispatches menuDidClose(_:) BEFORE the clicked NSMenuItem.action runs.
+            menu.delegate?.menuDidClose?(menu)
+            autoreleasepool {
+                if let renameItem = menu.items.first(where: { $0.title == "Rename…" }),
+                   let target = renameItem.target,
+                   let action = renameItem.action {
+                    _ = (target as AnyObject).perform(action, with: renameItem)
+                }
+            }
+            expectEqual(syncRenamed, ["b"], "context menu action stays alive after menuDidClose when right-clicking an unselected lecture triggered update(state:)")
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.02))
+            expect(weakBravoRow != nil, "in-place selection update keeps visible row mounted after menu closes")
+            autoreleasepool {
+                liveBehaviorSidebar.update(state: SpacesSidebarViewState(
+                    spaces: [],
+                    spaceCounts: [:],
+                    allLecturesCount: 1,
+                    activeFilter: .all,
+                    searchQuery: "Alpha",
+                    groupedLectures: [(group: .earlier, lectures: [lectures[0]])],
+                    selectedLectureID: "a",
+                    selectedLectureIDs: ["a"],
+                    liveBanner: nil
+                ))
+            }
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.02))
+            expect(weakBravoRow == nil, "deferred menu cleanup does not retain row once removed from visible list")
+        } else {
+            expect(false, "Bravo lecture row exists for context menu test")
+        }
+
+        // Even when groupedLectures rebuilds completely while a context menu is open, retainedMenuOwner keeps target alive across menuDidClose until action fires
+        syncRenamed.removeAll()
+        weak var rebuiltRowWeak: NSView?
+        let rebuiltMenu: NSMenu? = autoreleasepool {
+            guard let alphaRow = lectureRow(titled: "Alpha lecture", in: liveBehaviorSidebar) else { return nil }
+            rebuiltRowWeak = alphaRow
+            let m = alphaRow.menu(for: rightClickEvent(on: alphaRow, in: liveWindow))
+            liveBehaviorSidebar.update(state: SpacesSidebarViewState(
+                spaces: [],
+                spaceCounts: [:],
+                allLecturesCount: 1,
+                activeFilter: .all,
+                searchQuery: "Delta",
+                groupedLectures: [(group: .earlier, lectures: [lectures[3]])],
+                selectedLectureID: "d",
+                selectedLectureIDs: ["d"],
+                liveBanner: nil
+            ))
+            return m
+        }
+        expect(rebuiltRowWeak != nil, "open context menu row stays retained across full list rebuild until menu closes")
+        if let rebuiltMenu {
+            rebuiltMenu.delegate?.menuDidClose?(rebuiltMenu)
+            autoreleasepool {
+                if let renameItem = rebuiltMenu.items.first(where: { $0.title == "Rename…" }),
+                   let target = renameItem.target,
+                   let action = renameItem.action {
+                    _ = (target as AnyObject).perform(action, with: renameItem)
+                }
+            }
+            expectEqual(syncRenamed, ["a"], "open context menu action still fires after menuDidClose + full list rebuild")
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.02))
+            expect(rebuiltRowWeak == nil, "deferred menu cleanup releases rebuilt row after action dispatch")
+        }
+
+        // Huge durationSeconds (1e20) must not crash sidebarFormatDuration
+        let hugeLecture = LectureRecord(
+            id: "huge",
+            title: "Huge Duration",
+            spaceID: nil,
+            createdAt: Date(),
+            updatedAt: Date(),
+            durationSeconds: 1e20,
+            audioFileName: nil,
+            notesFileName: nil,
+            transcriptFileName: nil,
+            summaryFileName: nil,
+            obsidianNotePath: nil,
+            localeIdentifier: nil,
+            modelID: nil,
+            templateID: nil
+        )
+        liveBehaviorSidebar.update(state: SpacesSidebarViewState(
+            spaces: [],
+            spaceCounts: [:],
+            allLecturesCount: 1,
+            activeFilter: .all,
+            searchQuery: "",
+            groupedLectures: [(group: .earlier, lectures: [hugeLecture])],
+            selectedLectureID: "huge",
+            selectedLectureIDs: ["huge"],
+            liveBanner: nil
+        ))
+        expect(lectureRow(titled: "Huge Duration", in: liveBehaviorSidebar) != nil, "sidebar handles extreme 1e20 duration without trapping")
+
         if failed > 0 {
             fputs("FAILED: \(failed) failed, \(passed) passed\n", stderr)
             exit(1)

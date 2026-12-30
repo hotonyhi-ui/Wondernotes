@@ -255,10 +255,13 @@ enum ObsidianMarkdownEngine {
             cursor = nextCursor
         }
 
-        // Preserve trailing empty line after final '\n' to match NSTextView line topology.
-        if totalLength > 0, ns.character(at: totalLength - 1) == 0x0A {
-            let emptyRange = NSRange(location: totalLength, length: 0)
-            rawLines.append(RawLine(lineRange: emptyRange, fullLineRange: emptyRange, text: ""))
+        // Preserve trailing empty line after final line terminator to match NSTextView line topology.
+        if totalLength > 0 {
+            let lastUnit = ns.character(at: totalLength - 1)
+            if lastUnit == 0x0A || lastUnit == 0x0D {
+                let emptyRange = NSRange(location: totalLength, length: 0)
+                rawLines.append(RawLine(lineRange: emptyRange, fullLineRange: emptyRange, text: ""))
+            }
         }
 
         return rawLines
@@ -703,19 +706,53 @@ enum ObsidianMarkdownEngine {
         if trimmed == "$$" {
             return .multiLine
         }
-        // Single-line display math: `$$expr$$`
-        let afterOpen = trimmed.dropFirst(2)
-        if afterOpen.hasSuffix("$$") && afterOpen.count >= 2 && !isEscapedSuffix(String(afterOpen), suffix: "$$") {
+        // Single-line display math: `$$expr$$` with no unescaped `$$` inside `expr`.
+        let afterOpen = String(trimmed.dropFirst(2))
+        if afterOpen.hasSuffix("$$") && afterOpen.count >= 2 && !isEscapedSuffix(afterOpen, suffix: "$$") {
+            let inner = String(afterOpen.dropLast(2))
+            if containsUnescapedDoubleDollar(in: inner) {
+                return nil
+            }
             return .singleLine
+        }
+        // If an unescaped `$$` appears mid-line followed by trailing text (e.g. `$$a$$ + $$b$$`),
+        // do not open an unclosed multi-line math block.
+        if containsUnescapedDoubleDollar(in: afterOpen) {
+            return nil
         }
         return .multiLine
     }
 
     private static func isEscapedSuffix(_ s: String, suffix: String) -> Bool {
         guard s.count > suffix.count else { return false }
-        let beforeEnd = s.index(s.endIndex, offsetBy: -suffix.count)
-        let prev = s.index(before: beforeEnd)
-        return s[prev] == "\\"
+        var idx = s.index(s.endIndex, offsetBy: -suffix.count)
+        var backslashes = 0
+        while idx > s.startIndex {
+            let prev = s.index(before: idx)
+            if s[prev] == "\\" {
+                backslashes += 1
+                idx = prev
+            } else {
+                break
+            }
+        }
+        return backslashes % 2 == 1
+    }
+
+    private static func containsUnescapedDoubleDollar(in s: String) -> Bool {
+        let ns = s as NSString
+        var i = 0
+        while i + 1 < ns.length {
+            if ns.character(at: i) == 0x5C {
+                i += 2
+                continue
+            }
+            if ns.character(at: i) == 0x24 && ns.character(at: i + 1) == 0x24 {
+                return true
+            }
+            i += 1
+        }
+        return false
     }
 
     private static func isBlockCommentOpening(_ line: String) -> Bool {
@@ -727,7 +764,9 @@ enum ObsidianMarkdownEngine {
 
     private static func isBlockCommentClosing(_ line: String) -> Bool {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
-        return trimmed == "%%" || trimmed.hasPrefix("%%")
+        return trimmed == "%%"
+            || trimmed.hasPrefix("%%")
+            || (trimmed.hasSuffix("%%") && !isEscapedSuffix(trimmed, suffix: "%%"))
     }
 
     private static func hasUnescapedPipe(_ line: String) -> Bool {
@@ -1172,7 +1211,7 @@ enum ObsidianMarkdownEngine {
         return CharacterSet.alphanumerics.contains(scalar)
     }
 
-    private static func parseInlineTokens(in text: String, baseOffset: Int) -> [InlineToken] {
+    private static func parseInlineTokens(in text: String, baseOffset: Int, nestingDepth: Int = 0) -> [InlineToken] {
         let ns = text as NSString
         let len = ns.length
         guard len > 0 else { return [] }
@@ -1383,6 +1422,14 @@ enum ObsidianMarkdownEngine {
                                 token = .italic(fullRange: fullRange, openMarker: openRange, contentRange: contentRange, closeMarker: closeRange)
                             }
                             tokens.append(token)
+                            if nestingDepth < 8 {
+                                let innerText = ns.substring(with: NSRange(location: startContent, length: closePos - startContent))
+                                tokens.append(contentsOf: parseInlineTokens(
+                                    in: innerText,
+                                    baseOffset: baseOffset + startContent,
+                                    nestingDepth: nestingDepth + 1
+                                ))
+                            }
                             i = closePos + attempt
                             matched = true
                             break
@@ -1444,6 +1491,10 @@ enum ObsidianMarkdownEngine {
     ) -> Int? {
         let effectiveLimit = min(limit, start + maxInlineScanDistance)
         var idx = start
+        var openBold = 0
+        var openItalic = 0
+        var openItalicFromTripleStart = false
+
         while idx + count <= effectiveLimit {
             let cur = ns.character(at: idx)
             if cur == 0x5C {
@@ -1483,26 +1534,202 @@ enum ObsidianMarkdownEngine {
                 while idx + run < effectiveLimit && ns.character(at: idx + run) == char {
                     run += 1
                 }
-                if run == count {
-                    if checkWordBoundary {
-                        let nextIdx = idx + count
-                        if nextIdx < limit && isWordChar(ns.character(at: nextIdx)) {
-                            idx += run
-                            continue
-                        }
-                    }
-                    return idx
+                let isAtStart = (idx == start)
+                let prevChar: unichar? = isAtStart ? nil : ns.character(at: idx - 1)
+                let prevIsWhitespace = prevChar == 0x20 || prevChar == 0x09
+                let nextChar: unichar? = (idx + run < limit) ? ns.character(at: idx + run) : nil
+                let nextIsWhitespace = (nextChar == nil) || nextChar == 0x20 || nextChar == 0x09
+                let canOpenByBoundary = !checkWordBoundary || isAtStart || (prevChar.map { !isWordChar($0) } ?? true)
+
+                func canClose(at closeEnd: Int) -> Bool {
+                    !checkWordBoundary || closeEnd >= limit || !isWordChar(ns.character(at: closeEnd))
                 }
-                if run > count {
-                    let closePos = idx + (run - count)
-                    if checkWordBoundary {
-                        let nextIdx = closePos + count
-                        if nextIdx < limit && isWordChar(ns.character(at: nextIdx)) {
-                            idx += run
-                            continue
+
+                if count == 3 {
+                    if run == 3 && !isAtStart && !prevIsWhitespace && openBold == 0 && openItalic == 0 && canClose(at: idx + 3) {
+                        return idx
+                    }
+                    if run >= 3 {
+                        var remaining = run
+                        if !isAtStart && !prevIsWhitespace {
+                            if openBold > 0 && remaining >= 2 {
+                                openBold -= 1
+                                remaining -= 2
+                            }
+                            if openItalic > 0 && remaining >= 1 {
+                                openItalic -= 1
+                                remaining -= 1
+                            }
+                            if remaining >= 3 && openBold == 0 && openItalic == 0 {
+                                let closePos = idx + (run - 3)
+                                if canClose(at: closePos + 3) {
+                                    return closePos
+                                }
+                            }
+                        }
+                        if !nextIsWhitespace && canOpenByBoundary {
+                            if remaining >= 3 {
+                                openBold += 1
+                                openItalic += 1
+                            } else if remaining == 2 {
+                                openBold += 1
+                            } else if remaining == 1 {
+                                openItalic += 1
+                            }
+                        }
+                    } else if run == 2 {
+                        if !isAtStart && !prevIsWhitespace && openBold > 0 {
+                            openBold -= 1
+                        } else if !nextIsWhitespace && canOpenByBoundary {
+                            openBold += 1
+                        }
+                    } else if run == 1 {
+                        if !isAtStart && !prevIsWhitespace && openItalic > 0 {
+                            openItalic -= 1
+                        } else if (isAtStart || prevIsWhitespace) && !nextIsWhitespace && canOpenByBoundary {
+                            openItalic += 1
                         }
                     }
-                    return closePos
+                    idx += run
+                    continue
+                }
+
+                if count == 2 {
+                    if run == 1 {
+                        if isAtStart {
+                            if !nextIsWhitespace && canOpenByBoundary {
+                                openItalic += 1
+                                openItalicFromTripleStart = true
+                            }
+                        } else if !prevIsWhitespace && openItalic > 0 {
+                            openItalic -= 1
+                            if openItalic == 0 {
+                                openItalicFromTripleStart = false
+                            }
+                        } else if prevIsWhitespace && !nextIsWhitespace && canOpenByBoundary {
+                            openItalic += 1
+                        }
+                        idx += run
+                        continue
+                    }
+                    if run == 2 {
+                        if !isAtStart && !prevIsWhitespace {
+                            if openBold > 0 {
+                                openBold -= 1
+                                idx += run
+                                continue
+                            }
+                            if !openItalicFromTripleStart && canClose(at: idx + 2) {
+                                return idx
+                            }
+                        }
+                        if !nextIsWhitespace && canOpenByBoundary {
+                            openBold += 1
+                        }
+                        idx += run
+                        continue
+                    }
+                    // run >= 3
+                    if isAtStart {
+                        if !nextIsWhitespace && canOpenByBoundary {
+                            openBold += 1
+                            openItalic += 1
+                        }
+                        idx += run
+                        continue
+                    }
+                    var remaining = run
+                    if !prevIsWhitespace {
+                        if openBold > 0 && remaining >= 2 {
+                            openBold -= 1
+                            remaining -= 2
+                        }
+                        if openItalic > 0 && remaining >= 1 {
+                            openItalic -= 1
+                            remaining -= 1
+                            if openItalic == 0 {
+                                openItalicFromTripleStart = false
+                            }
+                        }
+                        if openBold == 0 && !openItalicFromTripleStart && remaining >= 2 {
+                            let closePos = idx + (run - 2)
+                            if canClose(at: closePos + 2) {
+                                return closePos
+                            }
+                        }
+                    }
+                    if !nextIsWhitespace && canOpenByBoundary {
+                        if remaining >= 3 {
+                            openBold += 1
+                            openItalic += 1
+                        } else if remaining == 2 {
+                            openBold += 1
+                        } else if remaining == 1 {
+                            openItalic += 1
+                        }
+                    }
+                    idx += run
+                    continue
+                }
+
+                // count == 1
+                if run == 1 {
+                    if !isAtStart && !prevIsWhitespace {
+                        if openItalic > 0 {
+                            openItalic -= 1
+                        } else if canClose(at: idx + 1) {
+                            return idx
+                        }
+                    } else if (isAtStart || prevIsWhitespace) && !nextIsWhitespace && canOpenByBoundary {
+                        openItalic += 1
+                    }
+                    idx += run
+                    continue
+                }
+                if run == 2 {
+                    if !isAtStart && !prevIsWhitespace && openBold > 0 {
+                        openBold -= 1
+                    } else if !nextIsWhitespace && canOpenByBoundary {
+                        openBold += 1
+                    }
+                    idx += run
+                    continue
+                }
+                // run >= 3
+                if isAtStart {
+                    if !nextIsWhitespace && canOpenByBoundary {
+                        openBold += 1
+                        openItalic += 1
+                    }
+                    idx += run
+                    continue
+                }
+                var remaining = run
+                var pos = idx
+                if !prevIsWhitespace {
+                    if openBold > 0 && remaining >= 2 {
+                        openBold -= 1
+                        remaining -= 2
+                        pos += 2
+                    }
+                    if openItalic > 0 && remaining >= 1 {
+                        openItalic -= 1
+                        remaining -= 1
+                        pos += 1
+                    }
+                    if remaining >= 1 && openItalic == 0 && canClose(at: pos + 1) {
+                        return pos
+                    }
+                }
+                if !nextIsWhitespace && canOpenByBoundary {
+                    if remaining >= 3 {
+                        openBold += 1
+                        openItalic += 1
+                    } else if remaining == 2 {
+                        openBold += 1
+                    } else if remaining == 1 {
+                        openItalic += 1
+                    }
                 }
                 idx += run
                 continue
@@ -1619,7 +1846,8 @@ enum ObsidianMarkdownEngine {
         let fullRange = NSRange(location: baseOffset + start, length: (endBrackets + 2) - start)
         let closeMarker = NSRange(location: baseOffset + endBrackets, length: 2)
 
-        if let pipe = pipePos, pipe > innerStart {
+        if let pipe = pipePos {
+            guard pipe > innerStart else { return nil }
             let target = ns.substring(with: NSRange(location: innerStart, length: pipe - innerStart)).trimmingCharacters(in: .whitespaces)
             guard !target.isEmpty else { return nil }
             let openMarker = NSRange(location: baseOffset + start, length: (pipe + 1) - start)
@@ -1745,7 +1973,7 @@ enum ObsidianMarkdownEngine {
                 closeBracket = start + offset
                 break
             }
-            if c == 0x5B || c == 0x0A {
+            if c == 0x5B || c == 0x0A || c == 0x0D {
                 return nil
             }
         }
@@ -1766,16 +1994,12 @@ enum ObsidianMarkdownEngine {
 
         var collected = ""
         var utf16Len = 0
-        var hasNonDigit = false
 
         for scalar in suffix.unicodeScalars {
             guard isTagChar(scalar) else { break }
             if collected.isEmpty && scalar == "/" { return nil }
             collected.unicodeScalars.append(scalar)
             utf16Len += scalar.utf16.count
-            if !(scalar.value >= 0x30 && scalar.value <= 0x39) {
-                hasNonDigit = true
-            }
         }
 
         // Trim trailing '/' so `#tag/` doesn't swallow punctuation slash
@@ -1784,6 +2008,7 @@ enum ObsidianMarkdownEngine {
             utf16Len -= 1
         }
 
+        let hasNonDigit = collected.unicodeScalars.contains { $0.value < 0x30 || $0.value > 0x39 }
         guard !collected.isEmpty, hasNonDigit else { return nil }
         let fullRange = NSRange(location: baseOffset + start, length: 1 + utf16Len)
         return (.tag(fullRange: fullRange, name: collected), start + 1 + utf16Len)
@@ -1802,6 +2027,7 @@ enum ObsidianMarkdownEngine {
         guard let parsedLine = doc.lines.first(where: { $0.lineRange == lineRange }) else { return nil }
         let block = parsedLine.blockKind
 
+        let nl = preferredLineEnding(in: ns, near: selectedRange.location)
         switch block {
         case let .checklist(_, markerRange, _, _, _, contentRange):
             if selectedRange.location < NSMaxRange(markerRange) { return nil }
@@ -1816,7 +2042,7 @@ enum ObsidianMarkdownEngine {
             let prefix = ns.substring(with: markerRange)
             let indent = String(prefix.prefix(while: { $0 == " " || $0 == "\t" }))
             let bulletChar = prefix.dropFirst(indent.count).first ?? "-"
-            let insertion = "\n\(indent)\(bulletChar) [ ] "
+            let insertion = "\(nl)\(indent)\(bulletChar) [ ] "
             return EditResult(
                 replaceRange: selectedRange,
                 replacement: insertion,
@@ -1834,7 +2060,7 @@ enum ObsidianMarkdownEngine {
                 )
             }
             let prefix = ns.substring(with: markerRange)
-            let insertion = "\n\(prefix)"
+            let insertion = "\(nl)\(prefix)"
             return EditResult(
                 replaceRange: selectedRange,
                 replacement: insertion,
@@ -1853,7 +2079,7 @@ enum ObsidianMarkdownEngine {
             }
             let prefix = ns.substring(with: markerRange)
             let indent = String(prefix.prefix(while: { $0 == " " || $0 == "\t" }))
-            let insertion = "\n\(indent)\(number + 1)\(delimiter) "
+            let insertion = "\(nl)\(indent)\(number + 1)\(delimiter) "
             return EditResult(
                 replaceRange: selectedRange,
                 replacement: insertion,
@@ -1863,7 +2089,7 @@ enum ObsidianMarkdownEngine {
         case let .calloutHeader(_, _, markerRange, badgeRange, _, _, _):
             if selectedRange.location < NSMaxRange(badgeRange) { return nil }
             let prefix = ns.substring(with: markerRange)
-            let insertion = "\n\(prefix)"
+            let insertion = "\(nl)\(prefix)"
             return EditResult(
                 replaceRange: selectedRange,
                 replacement: insertion,
@@ -1882,7 +2108,7 @@ enum ObsidianMarkdownEngine {
                 )
             }
             let prefix = ns.substring(with: markerRange)
-            let insertion = "\n\(prefix)"
+            let insertion = "\(nl)\(prefix)"
             return EditResult(
                 replaceRange: selectedRange,
                 replacement: insertion,
@@ -1905,6 +2131,7 @@ enum ObsidianMarkdownEngine {
         guard let parsedLine = doc.lines.first(where: { $0.lineRange == lineRange }) else { return nil }
         let block = parsedLine.blockKind
 
+        let nl = preferredLineEnding(in: ns, near: selectedRange.location)
         switch block {
         case let .checklist(_, markerRange, _, _, _, _),
              let .unorderedList(_, markerRange, _),
@@ -1912,7 +2139,7 @@ enum ObsidianMarkdownEngine {
             if selectedRange.location < NSMaxRange(markerRange) { return nil }
             let prefix = ns.substring(with: markerRange)
             let indent = String(prefix.prefix(while: { $0 == " " || $0 == "\t" }))
-            let insertion = "\n\(indent)  "
+            let insertion = "\(nl)\(indent)  "
             return EditResult(
                 replaceRange: selectedRange,
                 replacement: insertion,
@@ -1923,7 +2150,7 @@ enum ObsidianMarkdownEngine {
              let .blockquote(markerRange, _, _):
             if selectedRange.location < NSMaxRange(markerRange) { return nil }
             let prefix = ns.substring(with: markerRange)
-            let insertion = "\n\(prefix)"
+            let insertion = "\(nl)\(prefix)"
             return EditResult(
                 replaceRange: selectedRange,
                 replacement: insertion,
@@ -1970,38 +2197,35 @@ enum ObsidianMarkdownEngine {
         }
 
         let originalBlock = ns.substring(with: touchedRange)
-        let splitLines = originalBlock.components(separatedBy: "\n")
-        var newLines: [String] = []
-        newLines.reserveCapacity(splitLines.count)
+        let slices = collectLineSlices(in: ns, within: touchedRange)
+        var outChunks: [String] = []
+        outChunks.reserveCapacity(slices.count)
 
         var firstLineDelta = 0
         var totalDelta = 0
 
-        for (index, rawLine) in splitLines.enumerated() {
+        for (index, slice) in slices.enumerated() {
+            let rawLine = slice.content
             if isShift {
                 if rawLine.hasPrefix("  ") {
-                    newLines.append(String(rawLine.dropFirst(2)))
+                    outChunks.append(String(rawLine.dropFirst(2)) + slice.lineEnding)
                     if index == 0 { firstLineDelta = -2 }
                     totalDelta -= 2
                 } else if rawLine.hasPrefix(" ") || rawLine.hasPrefix("\t") {
-                    newLines.append(String(rawLine.dropFirst(1)))
+                    outChunks.append(String(rawLine.dropFirst(1)) + slice.lineEnding)
                     if index == 0 { firstLineDelta = -1 }
                     totalDelta -= 1
                 } else {
-                    newLines.append(rawLine)
+                    outChunks.append(rawLine + slice.lineEnding)
                 }
             } else {
-                if index == splitLines.count - 1 && rawLine.isEmpty && originalBlock.hasSuffix("\n") {
-                    newLines.append(rawLine)
-                } else {
-                    newLines.append("  " + rawLine)
-                    if index == 0 { firstLineDelta = 2 }
-                    totalDelta += 2
-                }
+                outChunks.append("  " + rawLine + slice.lineEnding)
+                if index == 0 { firstLineDelta = 2 }
+                totalDelta += 2
             }
         }
 
-        let replacement = newLines.joined(separator: "\n")
+        let replacement = outChunks.joined()
         if replacement == originalBlock {
             return nil
         }
@@ -2092,11 +2316,12 @@ enum ObsidianMarkdownEngine {
             let cols = max(1, table.columnCount)
             let newRow = "|" + Array(repeating: "   ", count: cols).joined(separator: "|") + "|"
             let insertLoc = NSMaxRange(table.lineRange)
-            let insertion = "\n" + newRow
+            let nl = preferredLineEnding(in: ns, near: table.lineRange.location)
+            let insertion = nl + newRow
             return EditResult(
                 replaceRange: NSRange(location: insertLoc, length: 0),
                 replacement: insertion,
-                newSelection: NSRange(location: insertLoc + 3, length: 0) // "\n| " -> inside first cell
+                newSelection: NSRange(location: insertLoc + (nl as NSString).length + 2, length: 0) // "<nl>| " -> inside first cell
             )
         }
     }
@@ -2218,43 +2443,41 @@ enum ObsidianMarkdownEngine {
     static func toggleCheckboxLines(in text: String, selectedRange: NSRange) -> EditResult {
         let ns = text as NSString
         let touchedRange = lineSpanRange(in: ns, for: selectedRange)
-        let original = ns.substring(with: touchedRange)
-        let rawLines = original.components(separatedBy: "\n")
+        let slices = collectLineSlices(in: ns, within: touchedRange)
 
         var transformed: [String] = []
-        transformed.reserveCapacity(rawLines.count)
+        transformed.reserveCapacity(slices.count)
 
-        for (index, rawLine) in rawLines.enumerated() {
-            if index == rawLines.count - 1 && rawLine.isEmpty && original.hasSuffix("\n") {
-                transformed.append(rawLine)
-                continue
-            }
+        for slice in slices {
+            let rawLine = slice.content
             let r = NSRange(location: 0, length: (rawLine as NSString).length)
             let kind = parseBlockKind(lineString: rawLine, lineRange: r)
             let lineNS = rawLine as NSString
+            let updatedLine: String
             switch kind {
             case let .checklist(_, _, checkboxRange, _, isChecked, _):
                 let nextState = isChecked ? "[ ]" : "[x]"
-                transformed.append(lineNS.replacingCharacters(in: checkboxRange, with: nextState))
+                updatedLine = lineNS.replacingCharacters(in: checkboxRange, with: nextState)
             case let .unorderedList(_, markerRange, contentRange):
                 let prefix = lineNS.substring(with: markerRange)
                 let indent = String(prefix.prefix(while: { $0 == " " || $0 == "\t" }))
                 let bullet = prefix.dropFirst(indent.count).first ?? "-"
                 let content = lineNS.substring(with: contentRange)
-                transformed.append("\(indent)\(bullet) [ ] \(content)")
+                updatedLine = "\(indent)\(bullet) [ ] \(content)"
             case let .orderedList(_, _, _, markerRange, contentRange):
                 let prefix = lineNS.substring(with: markerRange)
                 let indent = String(prefix.prefix(while: { $0 == " " || $0 == "\t" }))
                 let content = lineNS.substring(with: contentRange)
-                transformed.append("\(indent)- [ ] \(content)")
+                updatedLine = "\(indent)- [ ] \(content)"
             default:
                 let indent = String(rawLine.prefix(while: { $0 == " " || $0 == "\t" }))
                 let content = String(rawLine.dropFirst(indent.count))
-                transformed.append("\(indent)- [ ] \(content)")
+                updatedLine = "\(indent)- [ ] \(content)"
             }
+            transformed.append(updatedLine + slice.lineEnding)
         }
 
-        let replacement = transformed.joined(separator: "\n")
+        let replacement = transformed.joined()
         let replacementLen = (replacement as NSString).length
         let newSelection: NSRange
         if selectedRange.length == 0 {
@@ -2380,8 +2603,7 @@ enum ObsidianMarkdownEngine {
         if typed == "`" {
             let lineFull = ns.lineRange(for: NSRange(location: loc, length: 0))
             let beforeCaret = ns.substring(with: NSRange(location: lineFull.location, length: loc - lineFull.location))
-            let trimmedBefore = beforeCaret.trimmingCharacters(in: .whitespaces)
-            if trimmedBefore == "``" {
+            if beforeCaret.hasSuffix("``") && beforeCaret.dropLast(2).allSatisfy({ $0 == " " || $0 == "\t" }) {
                 let replaceStart = loc - 2
                 // Consume a matching auto-paired trailing backtick right after caret if present.
                 let trailingTickLen = (loc < ns.length && ns.character(at: loc) == 0x60) ? 1 : 0
@@ -2523,12 +2745,21 @@ enum ObsidianMarkdownEngine {
         }
 
         var deleteRange = lineSpanRange(in: ns, for: selectedRange)
-        // If deleting final line without trailing newline and a previous newline exists, remove that newline too.
+        let endsWithLineBreak = deleteRange.length > 0 && {
+            let last = ns.character(at: NSMaxRange(deleteRange) - 1)
+            return last == 0x0A || last == 0x0D
+        }()
+        // If deleting final line without trailing line break and a preceding line break exists, remove it too (\r\n, \n, or \r).
         if NSMaxRange(deleteRange) == ns.length,
            deleteRange.location > 0,
-           ns.character(at: deleteRange.location - 1) == 0x0A,
-           (deleteRange.length == 0 || ns.character(at: NSMaxRange(deleteRange) - 1) != 0x0A) {
-            deleteRange = NSRange(location: deleteRange.location - 1, length: deleteRange.length + 1)
+           !endsWithLineBreak {
+            let prev = ns.character(at: deleteRange.location - 1)
+            if prev == 0x0A {
+                let extra = (deleteRange.location >= 2 && ns.character(at: deleteRange.location - 2) == 0x0D) ? 2 : 1
+                deleteRange = NSRange(location: deleteRange.location - extra, length: deleteRange.length + extra)
+            } else if prev == 0x0D {
+                deleteRange = NSRange(location: deleteRange.location - 1, length: deleteRange.length + 1)
+            }
         }
 
         let nextCaret = min(deleteRange.location, max(0, ns.length - deleteRange.length))
@@ -2550,13 +2781,15 @@ enum ObsidianMarkdownEngine {
         if up {
             guard blockFullRange.location > 0 else { return nil }
             let prevLineFull = ns.lineRange(for: NSRange(location: blockFullRange.location - 1, length: 0))
-            let prevLineContent = ns.substring(with: strippingLineEnding(ns, fullLineRange: prevLineFull))
-            let blockHasTrailingNL = blockFullRange.length > 0 && ns.character(at: NSMaxRange(blockFullRange) - 1) == 0x0A
-            let blockContent = ns.substring(with: strippingLineEnding(ns, fullLineRange: blockFullRange))
+            let prevParts = lineContentAndEnding(in: ns, fullLineRange: prevLineFull)
+            let blockParts = lineContentAndEnding(in: ns, fullLineRange: blockFullRange)
 
-            let replacement = blockContent + "\n" + prevLineContent + (blockHasTrailingNL ? "\n" : "")
+            let sepAfterBlock = blockParts.ending.isEmpty ? prevParts.ending : blockParts.ending
+            let sepAfterPrev = blockParts.ending.isEmpty ? "" : prevParts.ending
+            let replacement = blockParts.content + sepAfterBlock + prevParts.content + sepAfterPrev
             let replaceRange = NSRange(location: prevLineFull.location, length: NSMaxRange(blockFullRange) - prevLineFull.location)
-            let newSelLoc = prevLineFull.location + min(selOffsetInBlock, (blockContent as NSString).length + (blockHasTrailingNL ? 1 : 0))
+            let maxBlockOffset = (blockParts.content as NSString).length + (blockParts.ending.isEmpty ? 0 : (sepAfterBlock as NSString).length)
+            let newSelLoc = prevLineFull.location + min(selOffsetInBlock, maxBlockOffset)
             let clampedLen = min(selLen, max(0, (replacement as NSString).length - (newSelLoc - replaceRange.location)))
             return EditResult(
                 replaceRange: replaceRange,
@@ -2567,14 +2800,16 @@ enum ObsidianMarkdownEngine {
             let blockEnd = NSMaxRange(blockFullRange)
             guard blockEnd < ns.length else { return nil }
             let nextLineFull = ns.lineRange(for: NSRange(location: blockEnd, length: 0))
-            let nextLineHasTrailingNL = nextLineFull.length > 0 && ns.character(at: NSMaxRange(nextLineFull) - 1) == 0x0A
-            let nextLineContent = ns.substring(with: strippingLineEnding(ns, fullLineRange: nextLineFull))
-            let blockContent = ns.substring(with: strippingLineEnding(ns, fullLineRange: blockFullRange))
+            let nextParts = lineContentAndEnding(in: ns, fullLineRange: nextLineFull)
+            let blockParts = lineContentAndEnding(in: ns, fullLineRange: blockFullRange)
 
-            let replacement = nextLineContent + "\n" + blockContent + (nextLineHasTrailingNL ? "\n" : "")
+            let sepAfterNext = nextParts.ending.isEmpty ? blockParts.ending : nextParts.ending
+            let sepAfterBlock = nextParts.ending.isEmpty ? "" : blockParts.ending
+            let replacement = nextParts.content + sepAfterNext + blockParts.content + sepAfterBlock
             let replaceRange = NSRange(location: blockFullRange.location, length: NSMaxRange(nextLineFull) - blockFullRange.location)
-            let movedBlockStart = blockFullRange.location + (nextLineContent as NSString).length + 1
-            let newSelLoc = movedBlockStart + min(selOffsetInBlock, (blockContent as NSString).length + (nextLineHasTrailingNL ? 1 : 0))
+            let movedBlockStart = blockFullRange.location + (nextParts.content as NSString).length + (sepAfterNext as NSString).length
+            let maxBlockOffset = (blockParts.content as NSString).length + (sepAfterBlock as NSString).length
+            let newSelLoc = movedBlockStart + min(selOffsetInBlock, maxBlockOffset)
             let clampedLen = min(selLen, max(0, (replacement as NSString).length - (newSelLoc - replaceRange.location)))
             return EditResult(
                 replaceRange: replaceRange,
@@ -2602,6 +2837,8 @@ enum ObsidianMarkdownEngine {
 
         if safeSel.length > 0 {
             let selected = ns.substring(with: safeSel)
+            let nl = preferredLineEnding(in: ns, near: safeSel.location)
+            let nlLen = (nl as NSString).length
             switch snippet {
             case .h1:
                 return setHeadingLevel(1, in: text, selectedRange: safeSel)
@@ -2617,36 +2854,37 @@ enum ObsidianMarkdownEngine {
                 return toggleBlockPrefix(.ordered, in: text, selectedRange: safeSel)
             case .callout:
                 let quoted = prefixLines(selected, with: "> ")
-                let replacement = "> [!note] Note\n\(quoted)"
+                let replacement = "> [!note] Note\(nl)\(quoted)"
                 return EditResult(replaceRange: safeSel, replacement: replacement, newSelection: NSRange(location: selStart + 10, length: 4))
             case .tip:
                 let quoted = prefixLines(selected, with: "> ")
-                let replacement = "> [!tip] Tip\n\(quoted)"
+                let replacement = "> [!tip] Tip\(nl)\(quoted)"
                 return EditResult(replaceRange: safeSel, replacement: replacement, newSelection: NSRange(location: selStart + 9, length: 3))
             case .warning:
                 let quoted = prefixLines(selected, with: "> ")
-                let replacement = "> [!warning] Warning\n\(quoted)"
+                let replacement = "> [!warning] Warning\(nl)\(quoted)"
                 return EditResult(replaceRange: safeSel, replacement: replacement, newSelection: NSRange(location: selStart + 13, length: 7))
             case .quote:
                 let replacement = prefixLines(selected, with: "> ")
                 return EditResult(replaceRange: safeSel, replacement: replacement, newSelection: NSRange(location: selStart, length: (replacement as NSString).length))
             case .code:
-                let replacement = "```\n\(selected)\n```"
+                let replacement = "```\(nl)\(selected)\(nl)```"
                 return EditResult(replaceRange: safeSel, replacement: replacement, newSelection: NSRange(location: selStart + 3, length: 0))
             case .math:
-                let replacement = "$$\n\(selected)\n$$"
-                return EditResult(replaceRange: safeSel, replacement: replacement, newSelection: NSRange(location: selStart + 3, length: (selected as NSString).length))
+                let replacement = "$$\(nl)\(selected)\(nl)$$"
+                return EditResult(replaceRange: safeSel, replacement: replacement, newSelection: NSRange(location: selStart + 2 + nlLen, length: (selected as NSString).length))
             case .comment:
-                let replacement = "%%\n\(selected)\n%%"
-                return EditResult(replaceRange: safeSel, replacement: replacement, newSelection: NSRange(location: selStart + 3, length: (selected as NSString).length))
+                let replacement = "%%\(nl)\(selected)\(nl)%%"
+                return EditResult(replaceRange: safeSel, replacement: replacement, newSelection: NSRange(location: selStart + 2 + nlLen, length: (selected as NSString).length))
             case .table, .hr, .footnote:
                 let insertLoc = selEnd
-                let leadingNL = (insertLoc > 0 && ns.character(at: insertLoc - 1) != 0x0A) ? "\n" : ""
+                let prevChar: unichar? = insertLoc > 0 ? ns.character(at: insertLoc - 1) : nil
+                let leadingNL = (prevChar != nil && prevChar != 0x0A && prevChar != 0x0D) ? nl : ""
                 let leadingLen = (leadingNL as NSString).length
                 let (body, caretOffset, caretLen): (String, Int, Int) = {
                     switch snippet {
-                    case .table:    return ("| Column 1 | Column 2 |\n| --- | --- |\n|   |   |", 2, 8)
-                    case .hr:       return ("---\n", 4, 0)
+                    case .table:    return ("| Column 1 | Column 2 |\(nl)| --- | --- |\(nl)|   |   |", 2, 8)
+                    case .hr:       return ("---\(nl)", 3 + nlLen, 0)
                     case .footnote: return ("[^1]: ", 6, 0)
                     default:        return ("", 0, 0)
                     }
@@ -2663,7 +2901,9 @@ enum ObsidianMarkdownEngine {
         let lineFull = ns.length > 0 ? ns.lineRange(for: NSRange(location: selStart, length: 0)) : NSRange(location: 0, length: 0)
         let lineContent = ns.substring(with: strippingLineEnding(ns, fullLineRange: lineFull))
         let atStartOfEmptyLine = lineContent.trimmingCharacters(in: .whitespaces).isEmpty
-        let leadingNL = atStartOfEmptyLine || selStart == 0 ? "" : "\n"
+        let nl = preferredLineEnding(in: ns, near: selStart)
+        let nlLen = (nl as NSString).length
+        let leadingNL = atStartOfEmptyLine || selStart == 0 ? "" : nl
         let leadingLen = (leadingNL as NSString).length
 
         let (body, caretOffset, caretLen): (String, Int, Int) = {
@@ -2674,15 +2914,15 @@ enum ObsidianMarkdownEngine {
             case .todo:     return ("- [ ] ", 6, 0)
             case .bullet:   return ("- ", 2, 0)
             case .number:   return ("1. ", 3, 0)
-            case .callout:  return ("> [!note] Note\n> ", 10, 4)
-            case .tip:      return ("> [!tip] Tip\n> ", 9, 3)
-            case .warning:  return ("> [!warning] Warning\n> ", 13, 7)
-            case .code:     return ("```\n\n```", 4, 0)
-            case .math:     return ("$$\n\n$$", 3, 0)
-            case .table:    return ("| Column 1 | Column 2 |\n| --- | --- |\n|   |   |", 2, 8)
+            case .callout:  return ("> [!note] Note\(nl)> ", 10, 4)
+            case .tip:      return ("> [!tip] Tip\(nl)> ", 9, 3)
+            case .warning:  return ("> [!warning] Warning\(nl)> ", 13, 7)
+            case .code:     return ("```\(nl)\(nl)```", 3 + nlLen, 0)
+            case .math:     return ("$$\(nl)\(nl)$$", 2 + nlLen, 0)
+            case .table:    return ("| Column 1 | Column 2 |\(nl)| --- | --- |\(nl)|   |   |", 2, 8)
             case .quote:    return ("> ", 2, 0)
-            case .hr:       return ("---\n", 4, 0)
-            case .comment:  return ("%%\n\n%%", 3, 0)
+            case .hr:       return ("---\(nl)", 3 + nlLen, 0)
+            case .comment:  return ("%%\(nl)\(nl)%%", 2 + nlLen, 0)
             case .footnote: return ("[^1]: ", 6, 0)
             }
         }()
@@ -2696,7 +2936,9 @@ enum ObsidianMarkdownEngine {
     }
 
     private static func prefixLines(_ text: String, with prefix: String) -> String {
-        return text.components(separatedBy: "\n").map { prefix + $0 }.joined(separator: "\n")
+        let ns = text as NSString
+        let slices = collectLineSlices(in: ns, within: NSRange(location: 0, length: ns.length))
+        return slices.map { prefix + $0.content + $0.lineEnding }.joined()
     }
 
     // MARK: - Trigger Queries
@@ -2794,19 +3036,15 @@ enum ObsidianMarkdownEngine {
         let clampedLevel = max(0, min(6, level))
         let ns = text as NSString
         let touchedRange = lineSpanRange(in: ns, for: selectedRange)
-        let original = ns.substring(with: touchedRange)
-        let rawLines = original.components(separatedBy: "\n")
+        let slices = collectLineSlices(in: ns, within: touchedRange)
 
         var transformed: [String] = []
-        transformed.reserveCapacity(rawLines.count)
+        transformed.reserveCapacity(slices.count)
         let targetPrefix = clampedLevel > 0 ? String(repeating: "#", count: clampedLevel) + " " : ""
         var firstDelta = 0
 
-        for (index, rawLine) in rawLines.enumerated() {
-            if index == rawLines.count - 1 && rawLine.isEmpty && original.hasSuffix("\n") {
-                transformed.append(rawLine)
-                continue
-            }
+        for (index, slice) in slices.enumerated() {
+            let rawLine = slice.content
             let lineNS = rawLine as NSString
             let kind = parseBlockKind(lineString: rawLine, lineRange: NSRange(location: 0, length: lineNS.length))
             let newLine: String
@@ -2818,10 +3056,10 @@ enum ObsidianMarkdownEngine {
                 newLine = targetPrefix + rawLine
                 if index == 0 { firstDelta = (targetPrefix as NSString).length }
             }
-            transformed.append(newLine)
+            transformed.append(newLine + slice.lineEnding)
         }
 
-        let replacement = transformed.joined(separator: "\n")
+        let replacement = transformed.joined()
         let replacementLen = (replacement as NSString).length
         let newSelection: NSRange
         if selectedRange.length == 0 {
@@ -2836,12 +3074,7 @@ enum ObsidianMarkdownEngine {
     static func toggleBlockPrefix(_ kind: BlockToggleKind, in text: String, selectedRange: NSRange) -> EditResult {
         let ns = text as NSString
         let touchedRange = lineSpanRange(in: ns, for: selectedRange)
-        let original = ns.substring(with: touchedRange)
-        let rawLines = original.components(separatedBy: "\n")
-
-        let nonEmptyIndices = rawLines.indices.filter { idx in
-            !(idx == rawLines.count - 1 && rawLines[idx].isEmpty && original.hasSuffix("\n"))
-        }
+        let slices = collectLineSlices(in: ns, within: touchedRange)
 
         func matchesKind(_ rawLine: String) -> NSRange? {
             let lineNS = rawLine as NSString
@@ -2862,22 +3095,19 @@ enum ObsidianMarkdownEngine {
             }
         }
 
-        let allAlreadyMatch = !nonEmptyIndices.isEmpty && nonEmptyIndices.allSatisfy { matchesKind(rawLines[$0]) != nil }
+        let allAlreadyMatch = !slices.isEmpty && slices.allSatisfy { matchesKind($0.content) != nil }
 
         var transformed: [String] = []
-        transformed.reserveCapacity(rawLines.count)
+        transformed.reserveCapacity(slices.count)
         var orderNumber = 1
         var firstDelta = 0
 
-        for (index, rawLine) in rawLines.enumerated() {
-            if index == rawLines.count - 1 && rawLine.isEmpty && original.hasSuffix("\n") {
-                transformed.append(rawLine)
-                continue
-            }
+        for (index, slice) in slices.enumerated() {
+            let rawLine = slice.content
             let lineNS = rawLine as NSString
+            let updatedLine: String
             if allAlreadyMatch, let markerRange = matchesKind(rawLine) {
-                let updated = lineNS.replacingCharacters(in: markerRange, with: "")
-                transformed.append(updated)
+                updatedLine = lineNS.replacingCharacters(in: markerRange, with: "")
                 if index == 0 { firstDelta = -markerRange.length }
             } else {
                 let parsed = parseBlockKind(lineString: rawLine, lineRange: NSRange(location: 0, length: lineNS.length))
@@ -2889,31 +3119,32 @@ enum ObsidianMarkdownEngine {
                     orderNumber += 1
                 case .blockquote: prefix = "> "
                 }
-                let updated: String
                 switch (kind, parsed) {
                 case let (.bullet, .checklist(_, markerRange, _, _, _, contentRange)),
                      let (.bullet, .orderedList(_, _, _, markerRange, contentRange)),
+                     let (.bullet, .unorderedList(_, markerRange, contentRange)),
                      let (.ordered, .checklist(_, markerRange, _, _, _, contentRange)),
-                     let (.ordered, .unorderedList(_, markerRange, contentRange)):
+                     let (.ordered, .unorderedList(_, markerRange, contentRange)),
+                     let (.ordered, .orderedList(_, _, _, markerRange, contentRange)):
                     let indent = lineNS.substring(with: NSRange(location: 0, length: min(markerRange.length, rawLine.prefix(while: { $0 == " " || $0 == "\t" }).utf16.count)))
                     let content = lineNS.substring(with: contentRange)
-                    updated = indent + prefix + content
-                    if index == 0 { firstDelta = (updated as NSString).length - lineNS.length }
+                    updatedLine = indent + prefix + content
+                    if index == 0 { firstDelta = (updatedLine as NSString).length - lineNS.length }
                 default:
                     if kind == .blockquote, matchesKind(rawLine) != nil {
-                        updated = rawLine
+                        updatedLine = rawLine
                     } else {
                         let indent = String(rawLine.prefix(while: { $0 == " " || $0 == "\t" }))
                         let body = String(rawLine.dropFirst(indent.count))
-                        updated = (kind == .blockquote ? prefix + rawLine : indent + prefix + body)
+                        updatedLine = (kind == .blockquote ? prefix + rawLine : indent + prefix + body)
                         if index == 0 { firstDelta = (prefix as NSString).length }
                     }
                 }
-                transformed.append(updated)
             }
+            transformed.append(updatedLine + slice.lineEnding)
         }
 
-        let replacement = transformed.joined(separator: "\n")
+        let replacement = transformed.joined()
         let replacementLen = (replacement as NSString).length
         let newSelection: NSRange
         if selectedRange.length == 0 {
@@ -2975,14 +3206,11 @@ enum ObsidianMarkdownEngine {
 
         if safeSel.length > 0 {
             let touchedRange = lineSpanRange(in: ns, for: safeSel)
-            let original = ns.substring(with: touchedRange)
-            let lines = original.components(separatedBy: "\n")
-            let bodyLines = lines.enumerated().map { idx, line -> String in
-                if idx == lines.count - 1 && line.isEmpty && original.hasSuffix("\n") { return "" }
-                return "> " + line
-            }
+            let slices = collectLineSlices(in: ns, within: touchedRange)
+            let nl = slices.first(where: { !$0.lineEnding.isEmpty })?.lineEnding ?? preferredLineEnding(in: ns, near: touchedRange.location)
+            let body = slices.map { "> " + $0.content + $0.lineEnding }.joined()
             let header = "> [!\(normalized)] "
-            let replacement = header + "\n" + bodyLines.joined(separator: "\n")
+            let replacement = header + nl + body
             let headerLen = (header as NSString).length
             return EditResult(
                 replaceRange: touchedRange,
@@ -2991,9 +3219,11 @@ enum ObsidianMarkdownEngine {
             )
         }
 
-        let prefix = (selStart > 0 && ns.character(at: selStart - 1) != 0x0A) ? "\n" : ""
+        let nl = preferredLineEnding(in: ns, near: selStart)
+        let prevChar: unichar? = selStart > 0 ? ns.character(at: selStart - 1) : nil
+        let prefix = (prevChar != nil && prevChar != 0x0A && prevChar != 0x0D) ? nl : ""
         let header = "\(prefix)> [!\(normalized)] "
-        let replacement = "\(header)\n> "
+        let replacement = "\(header)\(nl)> "
         return EditResult(
             replaceRange: safeSel,
             replacement: replacement,
@@ -3097,6 +3327,75 @@ enum ObsidianMarkdownEngine {
 
     // MARK: - Range Helpers
 
+    private struct LineSlice {
+        let fullRange: NSRange
+        let contentRange: NSRange
+        let content: String
+        let lineEnding: String
+    }
+
+    private static func lineContentAndEnding(in ns: NSString, fullLineRange: NSRange) -> (content: String, ending: String) {
+        let contentRange = strippingLineEnding(ns, fullLineRange: fullLineRange)
+        let content = ns.substring(with: contentRange)
+        let endingLoc = NSMaxRange(contentRange)
+        let endingLen = max(0, NSMaxRange(fullLineRange) - endingLoc)
+        let ending = endingLen > 0 ? ns.substring(with: NSRange(location: endingLoc, length: endingLen)) : ""
+        return (content, ending)
+    }
+
+    private static func collectLineSlices(in ns: NSString, within span: NSRange) -> [LineSlice] {
+        guard span.length > 0 else {
+            return [LineSlice(fullRange: span, contentRange: span, content: "", lineEnding: "")]
+        }
+        var slices: [LineSlice] = []
+        var cursor = span.location
+        let limit = NSMaxRange(span)
+        while cursor < limit {
+            let lineFull = ns.lineRange(for: NSRange(location: cursor, length: 0))
+            let clampedEnd = min(NSMaxRange(lineFull), limit)
+            let clampedFull = NSRange(location: lineFull.location, length: clampedEnd - lineFull.location)
+            let contentRange = strippingLineEnding(ns, fullLineRange: clampedFull)
+            let content = ns.substring(with: contentRange)
+            let endingLoc = NSMaxRange(contentRange)
+            let endingLen = max(0, clampedEnd - endingLoc)
+            let ending = endingLen > 0 ? ns.substring(with: NSRange(location: endingLoc, length: endingLen)) : ""
+            slices.append(LineSlice(
+                fullRange: clampedFull,
+                contentRange: contentRange,
+                content: content,
+                lineEnding: ending
+            ))
+            if clampedEnd <= cursor { break }
+            cursor = clampedEnd
+        }
+        return slices
+    }
+
+    private static func preferredLineEnding(in ns: NSString, near location: Int) -> String {
+        guard ns.length > 0 else { return "\n" }
+        let safeLoc = max(0, min(location, ns.length))
+        let lineFull = ns.lineRange(for: NSRange(location: safeLoc, length: 0))
+        let parts = lineContentAndEnding(in: ns, fullLineRange: lineFull)
+        if !parts.ending.isEmpty {
+            return parts.ending
+        }
+        var idx = 0
+        while idx < ns.length {
+            let c = ns.character(at: idx)
+            if c == 0x0D {
+                if idx + 1 < ns.length && ns.character(at: idx + 1) == 0x0A {
+                    return "\r\n"
+                }
+                return "\r"
+            }
+            if c == 0x0A {
+                return "\n"
+            }
+            idx += 1
+        }
+        return "\n"
+    }
+
     private static func strippingLineEnding(_ ns: NSString, fullLineRange: NSRange) -> NSRange {
         var contentLen = fullLineRange.length
         while contentLen > 0 {
@@ -3115,7 +3414,13 @@ enum ObsidianMarkdownEngine {
         if end == start {
             return firstLine
         }
-        let endProbe = end > start && ns.character(at: end - 1) == 0x0A ? end - 1 : end
+        let endProbe: Int
+        if end > start {
+            let lastChar = ns.character(at: end - 1)
+            endProbe = (lastChar == 0x0A || lastChar == 0x0D) ? end - 1 : end
+        } else {
+            endProbe = end
+        }
         let lastLine = ns.lineRange(for: NSRange(location: endProbe, length: 0))
         return NSRange(location: firstLine.location, length: NSMaxRange(lastLine) - firstLine.location)
     }

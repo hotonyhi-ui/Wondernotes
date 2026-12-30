@@ -56,7 +56,7 @@ def _child_env() -> dict[str, str]:
 
 
 def _is_safe_path_component(name: str) -> bool:
-    if not name or name.strip() != name or name in (".", ".."):
+    if not name or name.strip() != name or name in (".", "..") or name.startswith("."):
         return False
     if "/" in name or "\\" in name or "\x00" in name:
         return False
@@ -64,14 +64,20 @@ def _is_safe_path_component(name: str) -> bool:
 
 
 def _write_private_text(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     data = text.encode("utf-8")
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
     fd = os.open(str(path), flags, 0o600)
     try:
-        os.write(fd, data)
+        os.fchmod(fd, 0o600)
+        view = memoryview(data)
+        while view:
+            written = os.write(fd, view)
+            if written <= 0:
+                raise OSError("Short write while writing private text file")
+            view = view[written:]
     finally:
         os.close(fd)
 
@@ -85,8 +91,9 @@ class _NoAuthRedirectHandler(urllib.request.HTTPRedirectHandler):
             raise urllib.error.HTTPError(
                 req.full_url, code, f"Refusing authenticated redirect ({msg})", headers, fp
             )
+        resolved_newurl = urllib.parse.urljoin(req.full_url, newurl)
         old_p = urllib.parse.urlparse(req.full_url)
-        new_p = urllib.parse.urlparse(newurl)
+        new_p = urllib.parse.urlparse(resolved_newurl)
         if old_p.scheme.lower() == "https" and new_p.scheme.lower() != "https":
             raise urllib.error.HTTPError(
                 req.full_url, code, "Refusing HTTPS-to-HTTP downgrade redirect", headers, fp
@@ -95,10 +102,24 @@ class _NoAuthRedirectHandler(urllib.request.HTTPRedirectHandler):
             raise urllib.error.HTTPError(
                 req.full_url, code, "Refusing redirect to non-HTTP(S) scheme", headers, fp
             )
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        if not new_p.netloc or old_p.netloc.lower() != new_p.netloc.lower():
+            raise urllib.error.HTTPError(
+                req.full_url, code, "Refusing cross-origin redirect", headers, fp
+            )
+        return super().redirect_request(req, fp, code, msg, headers, resolved_newurl)
 
 
-_CLOUD_OPENER = urllib.request.build_opener(_NoAuthRedirectHandler())
+def _tls_client_context() -> ssl.SSLContext:
+    """Return a TLS client context that refuses TLS 1.0 and TLS 1.1."""
+    context = ssl.create_default_context()
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    return context
+
+
+_CLOUD_OPENER = urllib.request.build_opener(
+    urllib.request.HTTPSHandler(context=_tls_client_context()),
+    _NoAuthRedirectHandler(),
+)
 _LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoAuthRedirectHandler())
 
 
@@ -219,11 +240,23 @@ class ASRError(RuntimeError):
 
 
 def redact_secret(text: str, secret: str | None) -> str:
-    if not text:
+    if not text or not secret:
         return text
-    if secret and len(secret) >= 4:
-        return text.replace(secret, "[REDACTED]")
-    return text
+    out = text
+    candidates = [secret]
+    quoted = urllib.parse.quote(secret, safe="")
+    if quoted and quoted != secret:
+        candidates.append(quoted)
+    for cand in candidates:
+        if len(cand) >= 4:
+            out = out.replace(cand, "[REDACTED]")
+        else:
+            out = re.sub(
+                rf"(?<![A-Za-z0-9]){re.escape(cand)}(?![A-Za-z0-9])",
+                "[REDACTED]",
+                out,
+            )
+    return out
 
 
 def die(msg: str, code: int = 1, secret: str | None = None) -> None:
@@ -254,7 +287,11 @@ def load_catalog(
         seen_paths.add(resolved_custom)
         try:
             custom_data = json.loads(custom_path.read_text(encoding="utf-8"))
+            if not isinstance(custom_data, dict):
+                continue
             for model in custom_data.get("models", []):
+                if not isinstance(model, dict):
+                    continue
                 mid = model.get("id")
                 if mid and mid not in existing_ids:
                     data.setdefault("models", []).append(model)
@@ -343,8 +380,8 @@ def write_wav_chunk(src: Path, dest: Path, start_frame: int, end_frame: int) -> 
         rate = w.getframerate()
         channels = w.getnchannels()
         sampwidth = w.getsampwidth()
-        w.setpos(start_frame)
-        data = w.readframes(end_frame - start_frame)
+        w.setpos(max(0, start_frame))
+        data = w.readframes(max(0, end_frame - start_frame))
     with wave.open(str(dest), "wb") as out:
         out.setnchannels(channels)
         out.setsampwidth(sampwidth)
@@ -353,7 +390,9 @@ def write_wav_chunk(src: Path, dest: Path, start_frame: int, end_frame: int) -> 
 
 
 def iter_chunk_ranges(total_frames: int, rate: int, chunk_seconds: float) -> list[tuple[int, int]]:
-    chunk_frames = max(1, int(chunk_seconds * rate))
+    if total_frames <= 0:
+        return []
+    chunk_frames = max(1, int(chunk_seconds * max(1, rate)))
     if total_frames <= chunk_frames:
         return [(0, total_frames)]
     ranges: list[tuple[int, int]] = []
@@ -438,8 +477,19 @@ def _executable_name_from_ps_args(args: str) -> str:
     `~/Library/Application Support/...`.
     """
     text = args.strip()
-    for name in _MANAGED_SERVER_NAMES:
-        if re.match(rf"^(?:.*[/\\])?{re.escape(name)}(?:\s|$)", text):
+    if not text:
+        return ""
+    names_alt = "|".join(re.escape(name) for name in _MANAGED_SERVER_NAMES)
+    bare_match = re.match(rf"^({names_alt})(?:\s|$)", text)
+    if bare_match:
+        return bare_match.group(1)
+    path_match = re.match(rf"^((?:[/~]|(?:\.\.?/))[^\x00]*?)[/\\]({names_alt})(?:\s|$)", text)
+    if path_match:
+        prefix, name = path_match.group(1), path_match.group(2)
+        if not re.search(r"\s+[/\\\-'\"]", prefix):
+            first_tok = text.split(None, 1)[0]
+            if first_tok != f"{prefix}/{name}" and os.path.isfile(first_tok) and os.access(first_tok, os.X_OK):
+                return Path(first_tok).name
             return name
     try:
         argv = shlex.split(text)
@@ -468,12 +518,16 @@ def _managed_pid_matches(
         os.kill(pid, 0)
     except (ValueError, OSError):
         return False
+    stat = _ps_field(pid, "stat=")
+    if stat and stat.lstrip().startswith("Z"):
+        return False
     comm = _ps_field(pid, "comm=")
     args = _ps_field(pid, "args=")
     if not args:
         return False
-    exe_name = Path(comm).name if comm else _executable_name_from_ps_args(args)
-    if exe_name != binary_name:
+    if comm and Path(comm.strip()).name != binary_name:
+        return False
+    if _executable_name_from_ps_args(args) != binary_name:
         return False
     return _ps_args_have_port(args, port)
 
@@ -500,7 +554,10 @@ def _resolve_model_files(model: dict[str, Any]) -> tuple[Path, Path, Path | None
     if not _is_safe_path_component(model_dir_name):
         raise ASRError(f"Invalid modelDir for model {model.get('id')}: {model_dir_name!r}")
     models_root = MODELS_DIR.resolve()
-    model_dir = (models_root / model_dir_name).resolve()
+    raw_model_dir = models_root / model_dir_name
+    if raw_model_dir.is_symlink():
+        raise ASRError(f"Refusing symlinked model directory for model {model.get('id')}: {raw_model_dir}")
+    model_dir = raw_model_dir.resolve()
     if model_dir == models_root or not model_dir.is_relative_to(models_root):
         raise ASRError(f"Model directory escapes models root for model {model.get('id')}.")
     model_path: Path | None = None
@@ -512,8 +569,11 @@ def _resolve_model_files(model: dict[str, Any]) -> tuple[Path, Path, Path | None
             continue
         if not _is_safe_path_component(str(filename)):
             raise ASRError(f"Invalid filename for model {model.get('id')}: {filename!r}")
-        p = (model_dir / str(filename)).resolve()
-        if not p.is_relative_to(model_dir):
+        raw_p = model_dir / str(filename)
+        if raw_p.is_symlink():
+            raise ASRError(f"Refusing symlinked model file for model {model.get('id')}: {raw_p}")
+        p = raw_p.resolve()
+        if p == model_dir or not p.is_relative_to(model_dir):
             raise ASRError(f"Model file escapes model directory for model {model.get('id')}.")
         if role == "model":
             model_path = p
@@ -546,8 +606,16 @@ def _acquire_server_lock() -> Any:
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
     fd = os.open(str(LOCK_PATH), flags, 0o600)
-    lock_f = os.fdopen(fd, "a", encoding="utf-8")
-    fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
+    try:
+        lock_f = os.fdopen(fd, "a", encoding="utf-8")
+    except Exception:
+        os.close(fd)
+        raise
+    try:
+        fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
+    except Exception:
+        lock_f.close()
+        raise
     return lock_f
 
 
@@ -558,10 +626,37 @@ def _release_server_lock(lock_f: Any) -> None:
         lock_f.close()
 
 
+def _cleanup_failed_server_start(proc: Any, pid_path: Path, key_path: Path | None = None) -> None:
+    try:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3.0)
+            except Exception:
+                proc.kill()
+                try:
+                    proc.wait(timeout=2.0)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    for path in (pid_path, key_path):
+        if path is None:
+            continue
+        try:
+            if not path.is_symlink():
+                path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def ensure_llama_server(model: dict[str, Any]) -> tuple[Path, int]:
     """Ensure only this model's llama-server is running under flock."""
     model_id = model["id"]
-    port = int(model["port"])
+    try:
+        port = int(model["port"])
+    except (TypeError, ValueError, KeyError):
+        raise ASRError(f"Invalid local server port for {model_id}: {model.get('port')!r}") from None
     if not (1024 <= port <= 65535):
         raise ASRError(f"Invalid local server port for {model_id}: {port}")
     model_dir, model_path, mmproj_path = _resolve_model_files(model)
@@ -592,7 +687,11 @@ def ensure_llama_server(model: dict[str, Any]) -> tuple[Path, int]:
         if hasattr(os, "O_NOFOLLOW"):
             log_flags |= os.O_NOFOLLOW
         log_fd = os.open(str(log_path), log_flags, 0o600)
-        log_f = os.fdopen(log_fd, "ab", buffering=0)
+        try:
+            log_f = os.fdopen(log_fd, "ab", buffering=0)
+        except Exception:
+            os.close(log_fd)
+            raise
         cmd = [
             str(LLAMA_BIN),
             "-m", str(model_path),
@@ -624,11 +723,13 @@ def ensure_llama_server(model: dict[str, Any]) -> tuple[Path, int]:
         finally:
             log_f.close()
 
-        _write_private_text(model_dir / "llama-server.pid", f"{proc.pid}\n")
+        pid_path = model_dir / "llama-server.pid"
+        _write_private_text(pid_path, f"{proc.pid}\n")
 
         deadline = time.monotonic() + SERVER_READY_TIMEOUT
         while time.monotonic() < deadline:
             if proc.poll() is not None:
+                _cleanup_failed_server_start(proc, pid_path, key_path)
                 raise ASRError(
                     f"{model.get('name', model_id)} llama-server exited early (code {proc.returncode}); see {log_path}"
                 )
@@ -638,6 +739,7 @@ def ensure_llama_server(model: dict[str, Any]) -> tuple[Path, int]:
                 return model_dir, port
             time.sleep(0.5)
 
+        _cleanup_failed_server_start(proc, pid_path, key_path)
         raise ASRError(
             f"{model.get('name', model_id)} llama-server did not become ready within {int(SERVER_READY_TIMEOUT)}s; see {log_path}"
         )
@@ -653,7 +755,10 @@ def nemo_language_code(locale: dict[str, Any]) -> str | None:
 def ensure_nemo_server(model: dict[str, Any]) -> tuple[Path, int]:
     """Ensure only this model's nemo-speech server is running under flock."""
     model_id = model["id"]
-    port = int(model["port"])
+    try:
+        port = int(model["port"])
+    except (TypeError, ValueError, KeyError):
+        raise ASRError(f"Invalid local server port for {model_id}: {model.get('port')!r}") from None
     if not (1024 <= port <= 65535):
         raise ASRError(f"Invalid local server port for {model_id}: {port}")
     model_dir, model_path, _mmproj_path = _resolve_model_files(model)
@@ -680,7 +785,11 @@ def ensure_nemo_server(model: dict[str, Any]) -> tuple[Path, int]:
         if hasattr(os, "O_NOFOLLOW"):
             log_flags |= os.O_NOFOLLOW
         log_fd = os.open(str(log_path), log_flags, 0o600)
-        log_f = os.fdopen(log_fd, "ab", buffering=0)
+        try:
+            log_f = os.fdopen(log_fd, "ab", buffering=0)
+        except Exception:
+            os.close(log_fd)
+            raise
         cmd = [
             str(NEMO_BIN),
             "serve",
@@ -705,11 +814,13 @@ def ensure_nemo_server(model: dict[str, Any]) -> tuple[Path, int]:
         finally:
             log_f.close()
 
-        _write_private_text(model_dir / "nemo-speech.pid", f"{proc.pid}\n")
+        pid_path = model_dir / "nemo-speech.pid"
+        _write_private_text(pid_path, f"{proc.pid}\n")
 
         deadline = time.monotonic() + SERVER_READY_TIMEOUT
         while time.monotonic() < deadline:
             if proc.poll() is not None:
+                _cleanup_failed_server_start(proc, pid_path)
                 raise ASRError(
                     f"{model.get('name', model_id)} nemo-speech exited early (code {proc.returncode}); see {log_path}"
                 )
@@ -719,6 +830,7 @@ def ensure_nemo_server(model: dict[str, Any]) -> tuple[Path, int]:
                 return model_dir, port
             time.sleep(0.5)
 
+        _cleanup_failed_server_start(proc, pid_path)
         raise ASRError(
             f"{model.get('name', model_id)} nemo-speech did not become ready within {int(SERVER_READY_TIMEOUT)}s; see {log_path}"
         )
@@ -796,15 +908,26 @@ def _transcribe_llama_chat_chunk(
         with _open_url(req, timeout=HTTP_TIMEOUT, loopback=True) as r:
             payload = json.load(r)
     except urllib.error.HTTPError as e:
-        detail = e.read().decode(errors="replace")
+        try:
+            detail = redact_secret(e.read().decode(errors="replace"), server_api_key)
+        finally:
+            e.close()
         raise ASRError(f"llama-server HTTP {e.code}: {detail}") from None
     except Exception as e:
-        raise ASRError(f"llama-server request failed: {e}") from None
+        raise ASRError(f"llama-server request failed: {redact_secret(str(e), server_api_key)}") from None
 
-    choice = payload["choices"][0]
+    if not isinstance(payload, dict):
+        raise ASRError("llama-server returned a non-object JSON response.")
+    choices = payload.get("choices")
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        raise ASRError("llama-server response missing choices.")
+    choice = choices[0]
     if choice.get("finish_reason") == "length":
         print("WARNING: generation stopped at max_tokens; chunk may be truncated", file=sys.stderr)
-    raw = str(choice["message"].get("content") or "")
+    message = choice.get("message")
+    if not isinstance(message, dict):
+        raise ASRError("llama-server response choice missing message.")
+    raw = str(message.get("content") or "")
     if prompt_style == "qwen_asr" and ASR_MARKER in raw:
         raw = raw.split(ASR_MARKER, 1)[1]
     return raw.strip()
@@ -839,6 +962,8 @@ def run_llama_chat(
         to_wav16k_file(audio_path, wav_path)
         with wave.open(str(wav_path), "rb") as w:
             rate, frames = w.getframerate(), w.getnframes()
+        if rate <= 0:
+            raise ASRError("Invalid WAV sample rate.")
         ranges = iter_chunk_ranges(frames, rate, chunk_seconds)
         print(f"duration={frames / float(rate):.2f}s chunks={len(ranges)} model={model['id']} locale={locale['id']}", file=sys.stderr)
         parts: list[str] = []
@@ -858,9 +983,25 @@ def run_llama_chat(
     return _join_chunks(parts, str(locale["id"]))
 
 
+def _is_eintr_error(exc: BaseException) -> bool:
+    return isinstance(exc, InterruptedError) or (
+        isinstance(exc, OSError) and getattr(exc, "errno", None) == errno.EINTR
+    )
+
+
 def _is_temporary_socket_error(exc: BaseException) -> bool:
-    """macOS SSL sockets often raise errno 35 instead of socket.timeout."""
-    if isinstance(exc, (socket.timeout, TimeoutError, BlockingIOError, InterruptedError)):
+    """macOS SSL sockets often raise errno 35 or SSLWantRead/Write instead of socket.timeout."""
+    if isinstance(
+        exc,
+        (
+            socket.timeout,
+            TimeoutError,
+            BlockingIOError,
+            InterruptedError,
+            ssl.SSLWantReadError,
+            ssl.SSLWantWriteError,
+        ),
+    ):
         return True
     return isinstance(exc, OSError) and getattr(exc, "errno", None) in {
         errno.EAGAIN,
@@ -869,8 +1010,182 @@ def _is_temporary_socket_error(exc: BaseException) -> bool:
     }
 
 
-class _LocalWebSocket:
+class _BaseWebSocket:
+    """Shared RFC 6455 client framing with non-destructive buffering across timeouts."""
+
+    _ws_error_prefix = "WebSocket"
+
+    def _init_ws_state(self, sock: Any) -> None:
+        self.sock = sock
+        self.buf = bytearray()
+        self._send_lock = threading.Lock()
+        self._fragments: list[bytes] = []
+        self._total_bytes = 0
+        self._in_msg = False
+
+    def _recv_handshake_headers(self) -> tuple[list[str], dict[str, str]]:
+        while b"\r\n\r\n" not in self.buf:
+            try:
+                chunk = self.sock.recv(4096)
+            except Exception as exc:
+                if _is_eintr_error(exc):
+                    continue
+                if _is_temporary_socket_error(exc):
+                    raise socket.timeout from exc
+                raise
+            if not chunk:
+                raise ASRError(f"{self._ws_error_prefix} handshake closed unexpectedly.")
+            self.buf.extend(chunk)
+            if len(self.buf) > _WS_MAX_HEADER_BYTES:
+                raise ASRError(f"{self._ws_error_prefix} handshake headers exceeded size limit.")
+
+        head_end = self.buf.index(b"\r\n\r\n") + 4
+        head = bytes(self.buf[:head_end]).decode("latin1")
+        del self.buf[:head_end]
+
+        lines = head.split("\r\n")
+        if not lines or not re.match(r"^HTTP/\d+\.\d+\s+101(?:\s|$)", lines[0]):
+            status = lines[0] if lines else "empty response"
+            raise ASRError(f"{self._ws_error_prefix} handshake rejected: {status}")
+        headers: dict[str, str] = {}
+        for line in lines[1:]:
+            if ":" in line:
+                k, v = line.split(":", 1)
+                headers[k.strip().lower()] = v.strip()
+        return lines, headers
+
+    def _recv_more(self, min_hint: int = 4096) -> None:
+        while True:
+            try:
+                chunk = self.sock.recv(max(4096, min_hint))
+            except Exception as exc:
+                if _is_eintr_error(exc):
+                    continue
+                if _is_temporary_socket_error(exc):
+                    raise socket.timeout from exc
+                raise
+            if not chunk:
+                raise EOFError(f"{self._ws_error_prefix} connection closed.")
+            self.buf.extend(chunk)
+            return
+
+    def _try_pop_frame(self) -> tuple[bool, int, bytes] | None:
+        """Parse one complete WebSocket frame from self.buf without consuming partial bytes."""
+        buf_len = len(self.buf)
+        if buf_len < 2:
+            return None
+        b0, b1 = self.buf[0], self.buf[1]
+        fin = bool(b0 & 0x80)
+        opcode = b0 & 0x0F
+        masked = bool(b1 & 0x80)
+        length = b1 & 0x7F
+        offset = 2
+        if length == 126:
+            if buf_len < offset + 2:
+                return None
+            length = struct.unpack("!H", self.buf[offset:offset + 2])[0]
+            offset += 2
+        elif length == 127:
+            if buf_len < offset + 8:
+                return None
+            length = struct.unpack("!Q", self.buf[offset:offset + 8])[0]
+            offset += 8
+        if length > _WS_MAX_MESSAGE_BYTES:
+            raise ASRError(f"{self._ws_error_prefix} frame exceeded size limit.")
+        mask_len = 4 if masked else 0
+        total_frame = offset + mask_len + length
+        if buf_len < total_frame:
+            return None
+        mask_key = bytes(self.buf[offset:offset + 4]) if masked else b""
+        payload_start = offset + mask_len
+        payload = bytes(self.buf[payload_start:total_frame])
+        del self.buf[:total_frame]
+        if masked:
+            payload = bytes(b ^ mask_key[i & 3] for i, b in enumerate(payload))
+        return fin, opcode, payload
+
+    def _send_frame(self, opcode: int, payload: bytes) -> None:
+        header = bytearray([0x80 | (opcode & 0x0F)])
+        mask_key = secrets.token_bytes(4)
+        length = len(payload)
+        if length < 126:
+            header.append(0x80 | length)
+        elif length < 65536:
+            header.append(0x80 | 126)
+            header.extend(struct.pack("!H", length))
+        else:
+            header.append(0x80 | 127)
+            header.extend(struct.pack("!Q", length))
+        header.extend(mask_key)
+        masked = bytes(b ^ mask_key[i & 3] for i, b in enumerate(payload))
+        wire = bytes(header) + masked
+        with self._send_lock:
+            self.sock.sendall(wire)
+
+    def send_json(self, obj: dict[str, Any]) -> None:
+        self._send_frame(0x1, json.dumps(obj).encode("utf-8"))
+
+    def send_binary(self, payload: bytes) -> None:
+        self._send_frame(0x2, payload)
+
+    def recv_text(self) -> str | None:
+        while True:
+            frame = self._try_pop_frame()
+            while frame is None:
+                # Hint exact remaining bytes if header is already in buffer.
+                hint = 4096
+                if len(self.buf) >= 2:
+                    l = self.buf[1] & 0x7F
+                    if l < 126:
+                        hint = max(4096, (2 + (4 if (self.buf[1] & 0x80) else 0) + l) - len(self.buf))
+                self._recv_more(hint)
+                frame = self._try_pop_frame()
+
+            fin, opcode, payload = frame
+            if opcode == 0x8:  # Close
+                return None
+            if opcode == 0x9:  # Ping -> Pong
+                self._send_frame(0xA, payload)
+                continue
+            if opcode == 0xA:  # Pong
+                continue
+            if opcode in (0x1, 0x2):
+                self._fragments = [payload]
+                self._total_bytes = len(payload)
+                self._in_msg = True
+            elif opcode == 0x0 and self._in_msg:
+                self._total_bytes += len(payload)
+                if self._total_bytes > _WS_MAX_MESSAGE_BYTES:
+                    self._fragments = []
+                    self._total_bytes = 0
+                    self._in_msg = False
+                    raise ASRError(f"{self._ws_error_prefix} message exceeded size limit.")
+                self._fragments.append(payload)
+            else:
+                continue
+
+            if fin and self._in_msg:
+                data = b"".join(self._fragments)
+                self._fragments = []
+                self._total_bytes = 0
+                self._in_msg = False
+                return data.decode("utf-8", errors="replace")
+
+    def close(self) -> None:
+        try:
+            self._send_frame(0x8, b"")
+        except Exception:
+            pass
+        try:
+            self.sock.close()
+        except Exception:
+            pass
+
+
+class _LocalWebSocket(_BaseWebSocket):
     """Minimal stdlib RFC 6455 client for localhost ws:// connections."""
+
+    _ws_error_prefix = "WebSocket"
 
     def __init__(
         self,
@@ -880,10 +1195,17 @@ class _LocalWebSocket:
         timeout: float = 30.0,
         auth_token: str | None = None,
     ) -> None:
-        self.sock = socket.create_connection((host, port), timeout=timeout)
-        self.sock.settimeout(timeout)
-        self.buf = bytearray()
-        self._handshake(host, port, path, auth_token=auth_token)
+        sock = socket.create_connection((host, port), timeout=timeout)
+        try:
+            sock.settimeout(timeout)
+            self._init_ws_state(sock)
+            self._handshake(host, port, path, auth_token=auth_token)
+        except Exception:
+            try:
+                sock.close()
+            except Exception:
+                pass
+            raise
 
     def _handshake(self, host: str, port: int, path: str, auth_token: str | None = None) -> None:
         key = base64.b64encode(os.urandom(16)).decode("ascii")
@@ -900,121 +1222,9 @@ class _LocalWebSocket:
             "\r\n"
         )
         self.sock.sendall(req.encode("ascii"))
-
-        while b"\r\n\r\n" not in self.buf:
-            chunk = self.sock.recv(4096)
-            if not chunk:
-                raise ASRError("WebSocket handshake closed unexpectedly.")
-            self.buf.extend(chunk)
-            if len(self.buf) > _WS_MAX_HEADER_BYTES:
-                raise ASRError("WebSocket handshake headers exceeded size limit.")
-
-        head_end = self.buf.index(b"\r\n\r\n") + 4
-        head = bytes(self.buf[:head_end]).decode("latin1")
-        del self.buf[:head_end]
-
-        lines = head.split("\r\n")
-        if not lines or " 101 " not in lines[0]:
-            raise ASRError(f"WebSocket handshake rejected: {lines[0] if lines else 'empty response'}")
-        headers: dict[str, str] = {}
-        for line in lines[1:]:
-            if ":" in line:
-                k, v = line.split(":", 1)
-                headers[k.strip().lower()] = v.strip()
+        _lines, headers = self._recv_handshake_headers()
         if headers.get("sec-websocket-accept") != expected:
             raise ASRError("WebSocket handshake Sec-WebSocket-Accept mismatch.")
-
-    def _recv_exact(self, n: int) -> bytes:
-        while len(self.buf) < n:
-            try:
-                chunk = self.sock.recv(max(4096, n - len(self.buf)))
-            except Exception as exc:
-                if _is_temporary_socket_error(exc):
-                    if self.buf:
-                        continue
-                    raise socket.timeout from exc
-                raise
-            if not chunk:
-                raise EOFError("WebSocket connection closed.")
-            self.buf.extend(chunk)
-        data = bytes(self.buf[:n])
-        del self.buf[:n]
-        return data
-
-    def _send_frame(self, opcode: int, payload: bytes) -> None:
-        header = bytearray([0x80 | (opcode & 0x0F)])
-        mask_key = secrets.token_bytes(4)
-        length = len(payload)
-        if length < 126:
-            header.append(0x80 | length)
-        elif length < 65536:
-            header.append(0x80 | 126)
-            header.extend(struct.pack("!H", length))
-        else:
-            header.append(0x80 | 127)
-            header.extend(struct.pack("!Q", length))
-        header.extend(mask_key)
-        masked = bytes(b ^ mask_key[i & 3] for i, b in enumerate(payload))
-        self.sock.sendall(bytes(header) + masked)
-
-    def send_json(self, obj: dict[str, Any]) -> None:
-        self._send_frame(0x1, json.dumps(obj).encode("utf-8"))
-
-    def send_binary(self, payload: bytes) -> None:
-        self._send_frame(0x2, payload)
-
-    def recv_text(self) -> str | None:
-        fragments: list[bytes] = []
-        total_bytes = 0
-        in_msg = False
-        while True:
-            hdr = self._recv_exact(2)
-            fin = bool(hdr[0] & 0x80)
-            opcode = hdr[0] & 0x0F
-            masked = bool(hdr[1] & 0x80)
-            length = hdr[1] & 0x7F
-            if length == 126:
-                length = struct.unpack("!H", self._recv_exact(2))[0]
-            elif length == 127:
-                length = struct.unpack("!Q", self._recv_exact(8))[0]
-            if length > _WS_MAX_MESSAGE_BYTES:
-                raise ASRError("WebSocket frame exceeded size limit.")
-            mask_key = self._recv_exact(4) if masked else b""
-            payload = self._recv_exact(length)
-            if masked:
-                payload = bytes(b ^ mask_key[i & 3] for i, b in enumerate(payload))
-
-            if opcode == 0x8:  # Close
-                return None
-            if opcode == 0x9:  # Ping -> Pong
-                self._send_frame(0xA, payload)
-                continue
-            if opcode == 0xA:  # Pong
-                continue
-            if opcode in (0x1, 0x2):
-                fragments = [payload]
-                total_bytes = len(payload)
-                in_msg = True
-            elif opcode == 0x0 and in_msg:
-                total_bytes += len(payload)
-                if total_bytes > _WS_MAX_MESSAGE_BYTES:
-                    raise ASRError("WebSocket message exceeded size limit.")
-                fragments.append(payload)
-            else:
-                continue
-
-            if fin and in_msg:
-                return b"".join(fragments).decode("utf-8", errors="replace")
-
-    def close(self) -> None:
-        try:
-            self._send_frame(0x8, b"")
-        except Exception:
-            pass
-        try:
-            self.sock.close()
-        except Exception:
-            pass
 
 
 GEMINI_LIVE_LANGUAGE_CODES = {
@@ -1115,24 +1325,29 @@ def _transcription_field(content: dict[str, Any], *names: str) -> dict[str, Any]
     return None
 
 
-def _tls_client_context() -> ssl.SSLContext:
-    """Return a TLS client context that refuses TLS 1.0 and TLS 1.1."""
-    context = ssl.create_default_context()
-    context.minimum_version = ssl.TLSVersion.TLSv1_2
-    return context
-
-
-class _GeminiLiveWebSocket:
+class _GeminiLiveWebSocket(_BaseWebSocket):
     """TLS WebSocket client for Gemini Live API (wss), not the localhost helper."""
+
+    _ws_error_prefix = "Gemini Live WebSocket"
 
     def __init__(self, api_key: str, timeout: float = 30.0) -> None:
         self.api_key = api_key
         raw = socket.create_connection((GEMINI_LIVE_HOST, 443), timeout=timeout)
-        context = _tls_client_context()
-        self.sock = context.wrap_socket(raw, server_hostname=GEMINI_LIVE_HOST)
-        self.sock.settimeout(timeout)
-        self.buf = bytearray()
-        self._handshake()
+        sock: Any = None
+        try:
+            context = _tls_client_context()
+            sock = context.wrap_socket(raw, server_hostname=GEMINI_LIVE_HOST)
+            sock.settimeout(timeout)
+            self._init_ws_state(sock)
+            self._handshake()
+        except Exception:
+            for s in (sock, raw):
+                if s is not None:
+                    try:
+                        s.close()
+                    except Exception:
+                        pass
+            raise
 
     def _handshake(self) -> None:
         key = base64.b64encode(os.urandom(16)).decode("ascii")
@@ -1148,122 +1363,12 @@ class _GeminiLiveWebSocket:
             "\r\n"
         )
         self.sock.sendall(req.encode("ascii"))
-
-        while b"\r\n\r\n" not in self.buf:
-            chunk = self.sock.recv(4096)
-            if not chunk:
-                raise ASRError("Gemini Live WebSocket handshake closed unexpectedly.")
-            self.buf.extend(chunk)
-            if len(self.buf) > _WS_MAX_HEADER_BYTES:
-                raise ASRError("Gemini Live WebSocket handshake headers exceeded size limit.")
-
-        head_end = self.buf.index(b"\r\n\r\n") + 4
-        head = bytes(self.buf[:head_end]).decode("latin1")
-        del self.buf[:head_end]
-
-        lines = head.split("\r\n")
-        if not lines or " 101 " not in lines[0]:
-            status = lines[0] if lines else "empty response"
-            raise ASRError(f"Gemini Live WebSocket handshake rejected: {status}")
-        headers: dict[str, str] = {}
-        for line in lines[1:]:
-            if ":" in line:
-                k, v = line.split(":", 1)
-                headers[k.strip().lower()] = v.strip()
+        _lines, headers = self._recv_handshake_headers()
         if headers.get("sec-websocket-accept") != expected:
             raise ASRError("Gemini Live WebSocket handshake Sec-WebSocket-Accept mismatch.")
 
     def settimeout(self, timeout: float | None) -> None:
         self.sock.settimeout(timeout)
-
-    def _recv_exact(self, n: int) -> bytes:
-        while len(self.buf) < n:
-            try:
-                chunk = self.sock.recv(max(4096, n - len(self.buf)))
-            except Exception as exc:
-                if _is_temporary_socket_error(exc):
-                    if self.buf:
-                        continue
-                    raise socket.timeout from exc
-                raise
-            if not chunk:
-                raise EOFError("Gemini Live WebSocket connection closed.")
-            self.buf.extend(chunk)
-        data = bytes(self.buf[:n])
-        del self.buf[:n]
-        return data
-
-    def _send_frame(self, opcode: int, payload: bytes) -> None:
-        header = bytearray([0x80 | (opcode & 0x0F)])
-        mask_key = secrets.token_bytes(4)
-        length = len(payload)
-        if length < 126:
-            header.append(0x80 | length)
-        elif length < 65536:
-            header.append(0x80 | 126)
-            header.extend(struct.pack("!H", length))
-        else:
-            header.append(0x80 | 127)
-            header.extend(struct.pack("!Q", length))
-        header.extend(mask_key)
-        masked = bytes(b ^ mask_key[i & 3] for i, b in enumerate(payload))
-        self.sock.sendall(bytes(header) + masked)
-
-    def send_json(self, obj: dict[str, Any]) -> None:
-        self._send_frame(0x1, json.dumps(obj).encode("utf-8"))
-
-    def recv_text(self) -> str | None:
-        fragments: list[bytes] = []
-        total_bytes = 0
-        in_msg = False
-        while True:
-            hdr = self._recv_exact(2)
-            fin = bool(hdr[0] & 0x80)
-            opcode = hdr[0] & 0x0F
-            masked = bool(hdr[1] & 0x80)
-            length = hdr[1] & 0x7F
-            if length == 126:
-                length = struct.unpack("!H", self._recv_exact(2))[0]
-            elif length == 127:
-                length = struct.unpack("!Q", self._recv_exact(8))[0]
-            if length > _WS_MAX_MESSAGE_BYTES:
-                raise ASRError("Gemini Live WebSocket frame exceeded size limit.")
-            mask_key = self._recv_exact(4) if masked else b""
-            payload = self._recv_exact(length)
-            if masked:
-                payload = bytes(b ^ mask_key[i & 3] for i, b in enumerate(payload))
-
-            if opcode == 0x8:
-                return None
-            if opcode == 0x9:
-                self._send_frame(0xA, payload)
-                continue
-            if opcode == 0xA:
-                continue
-            if opcode in (0x1, 0x2):
-                fragments = [payload]
-                total_bytes = len(payload)
-                in_msg = True
-            elif opcode == 0x0 and in_msg:
-                total_bytes += len(payload)
-                if total_bytes > _WS_MAX_MESSAGE_BYTES:
-                    raise ASRError("Gemini Live WebSocket message exceeded size limit.")
-                fragments.append(payload)
-            else:
-                continue
-
-            if fin and in_msg:
-                return b"".join(fragments).decode("utf-8", errors="replace")
-
-    def close(self) -> None:
-        try:
-            self._send_frame(0x8, b"")
-        except Exception:
-            pass
-        try:
-            self.sock.close()
-        except Exception:
-            pass
 
 
 def _open_gemini_live_socket(api_key: str) -> _GeminiLiveWebSocket:
@@ -1392,8 +1497,10 @@ class GeminiLiveSession:
                     self.segments.append(segment)
 
     def send_pcm(self, pcm: bytes) -> None:
-        if self.error:
-            raise ASRError(self.error)
+        with self._lock:
+            err = self.error
+        if err:
+            raise ASRError(err)
         if not pcm or self.ws is None:
             return
         self.ws.send_json(_gemini_live_audio_message(pcm))
@@ -1461,6 +1568,25 @@ def _read_wav_pcm16(wav_path: Path) -> bytes:
         return w.readframes(w.getnframes())
 
 
+def _emit_gemini_finals(
+    emit: Any,
+    finals: list[str],
+    sess_segments: list[dict[str, Any]],
+    seen_finals: int,
+) -> int:
+    while seen_finals < len(finals):
+        event: dict[str, Any] = {"type": "final", "text": finals[seen_finals]}
+        if seen_finals < len(sess_segments):
+            seg = sess_segments[seen_finals]
+            if "start" in seg:
+                event["start"] = seg["start"]
+            if "end" in seg:
+                event["end"] = seg["end"]
+        emit(event)
+        seen_finals += 1
+    return seen_finals
+
+
 def _stream_gemini_live_pcm(
     pcm_bytes: bytes,
     api_key: str,
@@ -1486,16 +1612,7 @@ def _stream_gemini_live_pcm(
             if error:
                 raise ASRError(error)
             if emit is not None:
-                while seen_finals < len(finals):
-                    event: dict[str, Any] = {"type": "final", "text": finals[seen_finals]}
-                    if seen_finals < len(sess_segments):
-                        seg = sess_segments[seen_finals]
-                        if "start" in seg:
-                            event["start"] = seg["start"]
-                        if "end" in seg:
-                            event["end"] = seg["end"]
-                    emit(event)
-                    seen_finals += 1
+                seen_finals = _emit_gemini_finals(emit, finals, sess_segments, seen_finals)
                 if interim:
                     emit({"type": "partial_replace", "text": interim})
             more_audio = bool(pending)
@@ -1503,6 +1620,8 @@ def _stream_gemini_live_pcm(
                 finals, sess_segments = session.finish()
                 parts.extend(finals)
                 segments.extend(sess_segments)
+                if emit is not None:
+                    seen_finals = _emit_gemini_finals(emit, finals, sess_segments, seen_finals)
                 origin_seconds += session.samples_sent / float(GEMINI_LIVE_SAMPLE_RATE)
                 session = GeminiLiveSession(api_key, api_model, locale, origin_seconds=origin_seconds)
                 session.open_session()
@@ -1511,9 +1630,7 @@ def _stream_gemini_live_pcm(
         parts.extend(finals)
         segments.extend(sess_segments)
         if emit is not None:
-            while seen_finals < len(finals):
-                emit({"type": "final", "text": finals[seen_finals]})
-                seen_finals += 1
+            seen_finals = _emit_gemini_finals(emit, finals, sess_segments, seen_finals)
     except Exception:
         session.close()
         raise
@@ -1574,9 +1691,17 @@ def run_gemini_live_stream(pcm_path: Path, model: dict[str, Any], locale: dict[s
     pending = bytearray()
     seen_finals = 0
     origin_seconds = 0.0
+    pcm_flags = os.O_RDONLY
+    if hasattr(os, "O_NOFOLLOW"):
+        pcm_flags |= os.O_NOFOLLOW
+    try:
+        pcm_fd = os.open(str(pcm_path), pcm_flags)
+    except OSError as exc:
+        raise ASRError(f"Refusing to open live PCM file {pcm_path}: {exc}") from None
     try:
         session.open_session()
-        with open(pcm_path, "rb", buffering=0) as handle:
+        with os.fdopen(pcm_fd, "rb", buffering=0) as handle:
+            pcm_fd = -1
             while True:
                 chunk = handle.read(frame_bytes)
                 if chunk:
@@ -1585,16 +1710,7 @@ def run_gemini_live_stream(pcm_path: Path, model: dict[str, Any], locale: dict[s
                     finals, interim, sess_segments, _go_away, error = session.snapshot()
                     if error:
                         raise ASRError(error)
-                    while seen_finals < len(finals):
-                        event: dict[str, Any] = {"type": "final", "text": finals[seen_finals]}
-                        if seen_finals < len(sess_segments):
-                            seg = sess_segments[seen_finals]
-                            if "start" in seg:
-                                event["start"] = seg["start"]
-                            if "end" in seg:
-                                event["end"] = seg["end"]
-                        emit(event)
-                        seen_finals += 1
+                    seen_finals = _emit_gemini_finals(emit, finals, sess_segments, seen_finals)
                     if interim:
                         emit({"type": "partial_replace", "text": interim})
                     if stop.is_set():
@@ -1609,23 +1725,12 @@ def run_gemini_live_stream(pcm_path: Path, model: dict[str, Any], locale: dict[s
                     finals, interim, sess_segments, _go_away, error = session.snapshot()
                     if error:
                         raise ASRError(error)
-                    while seen_finals < len(finals):
-                        event = {"type": "final", "text": finals[seen_finals]}
-                        if seen_finals < len(sess_segments):
-                            seg = sess_segments[seen_finals]
-                            if "start" in seg:
-                                event["start"] = seg["start"]
-                            if "end" in seg:
-                                event["end"] = seg["end"]
-                        emit(event)
-                        seen_finals += 1
+                    seen_finals = _emit_gemini_finals(emit, finals, sess_segments, seen_finals)
                     if interim:
                         emit({"type": "partial_replace", "text": interim})
                     if session.needs_rollover():
-                        finals, _sess_segments = session.finish()
-                        while seen_finals < len(finals):
-                            emit({"type": "final", "text": finals[seen_finals]})
-                            seen_finals += 1
+                        finals, sess_segments = session.finish()
+                        seen_finals = _emit_gemini_finals(emit, finals, sess_segments, seen_finals)
                         origin_seconds += session.samples_sent / float(GEMINI_LIVE_SAMPLE_RATE)
                         session = GeminiLiveSession(api_key, api_model, locale, origin_seconds=origin_seconds)
                         session.open_session()
@@ -1633,11 +1738,14 @@ def run_gemini_live_stream(pcm_path: Path, model: dict[str, Any], locale: dict[s
         tail = pop_even_pcm_frame(pending, frame_bytes, allow_short=True)
         if tail:
             session.send_pcm(tail)
-        finals, _sess_segments = session.finish()
-        while seen_finals < len(finals):
-            emit({"type": "final", "text": finals[seen_finals]})
-            seen_finals += 1
+        finals, sess_segments = session.finish()
+        seen_finals = _emit_gemini_finals(emit, finals, sess_segments, seen_finals)
     except Exception as exc:
+        if pcm_fd >= 0:
+            try:
+                os.close(pcm_fd)
+            except OSError:
+                pass
         try:
             emit({"type": "error", "message": redact_secret(str(exc), api_key)})
         except Exception:
@@ -1881,43 +1989,51 @@ class RealtimePCMSession:
     def _drain(self, emit, until_done: bool, timeout: float) -> None:
         if self.ws is None:
             return
+        sock = self.ws.sock
+        prev_timeout = sock.gettimeout()
         deadline = time.monotonic() + max(0.0, timeout)
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return
-            self.ws.sock.settimeout(remaining if until_done else min(0.05, remaining))
-            try:
-                raw = self.ws.recv_text()
-            except Exception as exc:
-                if _is_temporary_socket_error(exc):
+        try:
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return
+                sock.settimeout(remaining if until_done else min(0.05, remaining))
+                try:
+                    raw = self.ws.recv_text()
+                except Exception as exc:
+                    if _is_temporary_socket_error(exc):
+                        if until_done:
+                            continue
+                        return
+                    if isinstance(exc, EOFError):
+                        return
+                    raise
+                if raw is None:
+                    return
+                try:
+                    ev = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(ev, dict):
+                    continue
+                interpreted = interpret_realtime_server_event(ev)
+                if interpreted is None:
+                    continue
+                if interpreted.get("type") == "error":
+                    raise ASRError(f"Realtime ASR error: {interpreted.get('message')}")
+                if interpreted.get("type") == "partial":
+                    self.deltas.append(str(interpreted.get("text") or ""))
+                    emit(interpreted)
+                    continue
+                if interpreted.get("type") == "final":
+                    emit(interpreted)
                     if until_done:
-                        continue
-                    return
-                if isinstance(exc, EOFError):
-                    return
-                raise
-            if raw is None:
-                return
+                        return
+        finally:
             try:
-                ev = json.loads(raw)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(ev, dict):
-                continue
-            interpreted = interpret_realtime_server_event(ev)
-            if interpreted is None:
-                continue
-            if interpreted.get("type") == "error":
-                raise ASRError(f"Realtime ASR error: {interpreted.get('message')}")
-            if interpreted.get("type") == "partial":
-                self.deltas.append(str(interpreted.get("text") or ""))
-                emit(interpreted)
-                continue
-            if interpreted.get("type") == "final":
-                emit(interpreted)
-                if until_done:
-                    return
+                sock.settimeout(prev_timeout)
+            except Exception:
+                pass
 
 
 def _feed_pcm_bytes(session: RealtimePCMSession, pcm: bytes, emit, frame_samples: int) -> None:
@@ -1995,9 +2111,17 @@ def run_llama_realtime_stream(pcm_path: Path, model: dict[str, Any], locale: dic
     session = RealtimePCMSession(model)
     frame_bytes = LIVE_PCM_FRAME_SAMPLES * 2
     pending = bytearray()
+    pcm_flags = os.O_RDONLY
+    if hasattr(os, "O_NOFOLLOW"):
+        pcm_flags |= os.O_NOFOLLOW
+    try:
+        pcm_fd = os.open(str(pcm_path), pcm_flags)
+    except OSError as exc:
+        raise ASRError(f"Refusing to open live PCM file {pcm_path}: {exc}") from None
     try:
         session.open_session()
-        with open(pcm_path, "rb", buffering=0) as handle:
+        with os.fdopen(pcm_fd, "rb", buffering=0) as handle:
+            pcm_fd = -1
             while True:
                 chunk = handle.read(frame_bytes)
                 if chunk:
@@ -2018,11 +2142,21 @@ def run_llama_realtime_stream(pcm_path: Path, model: dict[str, Any], locale: dic
             session.append_frame(tail, emit)
         session.finish(emit)
     except Exception as exc:
+        if pcm_fd >= 0:
+            try:
+                os.close(pcm_fd)
+            except OSError:
+                pass
         try:
-            emit({"type": "error", "message": str(exc)})
+            msg = redact_secret(str(exc), getattr(session, "token", None))
+            msg = redact_secret(msg, os.environ.get("LECTURE_NOTES_ASR_API_KEY"))
+            emit({"type": "error", "message": msg})
         except Exception:
-            pass
+            msg = redact_secret(str(exc), getattr(session, "token", None))
+            msg = redact_secret(msg, os.environ.get("LECTURE_NOTES_ASR_API_KEY"))
         session.close()
+        if isinstance(exc, ASRError) and msg != str(exc):
+            raise ASRError(msg) from None
         raise
 
 
@@ -2100,61 +2234,77 @@ class NemoRealtimePCMSession:
     def _await_session_created(self) -> None:
         if self.ws is None:
             return
+        sock = self.ws.sock
+        prev_timeout = sock.gettimeout()
         deadline = time.monotonic() + WS_IDLE_TIMEOUT
-        while time.monotonic() < deadline:
-            remaining = deadline - time.monotonic()
-            self.ws.sock.settimeout(max(0.05, remaining))
-            try:
-                raw = self.ws.recv_text()
-            except Exception as exc:
-                if _is_temporary_socket_error(exc):
+        try:
+            while time.monotonic() < deadline:
+                remaining = deadline - time.monotonic()
+                sock.settimeout(max(0.05, remaining))
+                try:
+                    raw = self.ws.recv_text()
+                except Exception as exc:
+                    if _is_temporary_socket_error(exc):
+                        continue
+                    if isinstance(exc, EOFError):
+                        raise ASRError("NeMo realtime socket closed before the session started.") from exc
+                    raise
+                if raw is None:
+                    raise ASRError("NeMo realtime socket closed before the session started.")
+                try:
+                    ev = json.loads(raw)
+                except json.JSONDecodeError:
                     continue
-                if isinstance(exc, EOFError):
-                    raise ASRError("NeMo realtime socket closed before the session started.") from exc
-                raise
-            if raw is None:
-                raise ASRError("NeMo realtime socket closed before the session started.")
+                if not isinstance(ev, dict):
+                    continue
+                if ev.get("type") == "error":
+                    interpreted = interpret_nemo_server_event(ev) or {}
+                    raise ASRError(f"NeMo realtime error: {interpreted.get('message')}")
+                if ev.get("type") == "session.created":
+                    return
+            raise ASRError("NeMo realtime session did not start.")
+        finally:
             try:
-                ev = json.loads(raw)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(ev, dict):
-                continue
-            if ev.get("type") == "error":
-                interpreted = interpret_nemo_server_event(ev) or {}
-                raise ASRError(f"NeMo realtime error: {interpreted.get('message')}")
-            if ev.get("type") == "session.created":
-                return
-        raise ASRError("NeMo realtime session did not start.")
+                sock.settimeout(prev_timeout)
+            except Exception:
+                pass
 
     def _await_session_updated(self) -> None:
         if self.ws is None:
             return
+        sock = self.ws.sock
+        prev_timeout = sock.gettimeout()
         deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline:
-            remaining = deadline - time.monotonic()
-            self.ws.sock.settimeout(max(0.05, remaining))
-            try:
-                raw = self.ws.recv_text()
-            except Exception as exc:
-                if _is_temporary_socket_error(exc):
+        try:
+            while time.monotonic() < deadline:
+                remaining = deadline - time.monotonic()
+                sock.settimeout(max(0.05, remaining))
+                try:
+                    raw = self.ws.recv_text()
+                except Exception as exc:
+                    if _is_temporary_socket_error(exc):
+                        return
+                    if isinstance(exc, EOFError):
+                        raise ASRError("NeMo realtime socket closed before the session was updated.") from exc
+                    raise
+                if raw is None:
+                    raise ASRError("NeMo realtime socket closed before the session was updated.")
+                try:
+                    ev = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(ev, dict):
+                    continue
+                if ev.get("type") == "error":
+                    interpreted = interpret_nemo_server_event(ev) or {}
+                    raise ASRError(f"NeMo realtime error: {interpreted.get('message')}")
+                if ev.get("type") == "session.updated":
                     return
-                if isinstance(exc, EOFError):
-                    raise ASRError("NeMo realtime socket closed before the session was updated.") from exc
-                raise
-            if raw is None:
-                raise ASRError("NeMo realtime socket closed before the session was updated.")
+        finally:
             try:
-                ev = json.loads(raw)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(ev, dict):
-                continue
-            if ev.get("type") == "error":
-                interpreted = interpret_nemo_server_event(ev) or {}
-                raise ASRError(f"NeMo realtime error: {interpreted.get('message')}")
-            if ev.get("type") == "session.updated":
-                return
+                sock.settimeout(prev_timeout)
+            except Exception:
+                pass
 
     def _commit(self, emit) -> None:
         if self.ws is None:
@@ -2176,54 +2326,62 @@ class NemoRealtimePCMSession:
     def _drain(self, emit, until_committed: bool, timeout: float) -> None:
         if self.ws is None:
             return
+        sock = self.ws.sock
+        prev_timeout = sock.gettimeout()
         deadline = time.monotonic() + max(0.0, timeout)
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return
-            self.ws.sock.settimeout(remaining if until_committed else min(0.05, remaining))
-            try:
-                raw = self.ws.recv_text()
-            except Exception as exc:
-                if _is_temporary_socket_error(exc):
-                    if until_committed:
-                        continue
+        try:
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
                     return
-                if isinstance(exc, EOFError):
+                sock.settimeout(remaining if until_committed else min(0.05, remaining))
+                try:
+                    raw = self.ws.recv_text()
+                except Exception as exc:
+                    if _is_temporary_socket_error(exc):
+                        if until_committed:
+                            continue
+                        return
+                    if isinstance(exc, EOFError):
+                        return
+                    raise
+                if raw is None:
                     return
-                raise
-            if raw is None:
-                return
+                try:
+                    ev = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(ev, dict):
+                    continue
+                interpreted = interpret_nemo_server_event(ev)
+                if interpreted is None:
+                    continue
+                if interpreted.get("type") == "error":
+                    raise ASRError(f"NeMo realtime error: {interpreted.get('message')}")
+                if interpreted.get("type") == "partial":
+                    self.deltas.append(str(interpreted.get("text") or ""))
+                    emit(interpreted)
+                    continue
+                if interpreted.get("type") == "final":
+                    text = str(interpreted.get("text") or "").strip()
+                    self.deltas = []
+                    end = self.origin_seconds + (self.bytes_in_session / 32000.0)
+                    if text:
+                        emit({
+                            "type": "final",
+                            "start": self.segment_start,
+                            "end": end if end > self.segment_start else self.segment_start + 0.01,
+                            "text": text,
+                        })
+                        self.segment_start = end
+                    continue
+                if interpreted.get("type") == "committed" and until_committed:
+                    return
+        finally:
             try:
-                ev = json.loads(raw)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(ev, dict):
-                continue
-            interpreted = interpret_nemo_server_event(ev)
-            if interpreted is None:
-                continue
-            if interpreted.get("type") == "error":
-                raise ASRError(f"NeMo realtime error: {interpreted.get('message')}")
-            if interpreted.get("type") == "partial":
-                self.deltas.append(str(interpreted.get("text") or ""))
-                emit(interpreted)
-                continue
-            if interpreted.get("type") == "final":
-                text = str(interpreted.get("text") or "").strip()
-                self.deltas = []
-                end = self.origin_seconds + (self.bytes_in_session / 32000.0)
-                if text:
-                    emit({
-                        "type": "final",
-                        "start": self.segment_start,
-                        "end": end if end > self.segment_start else self.segment_start + 0.01,
-                        "text": text,
-                    })
-                    self.segment_start = end
-                continue
-            if interpreted.get("type") == "committed" and until_committed:
-                return
+                sock.settimeout(prev_timeout)
+            except Exception:
+                pass
 
 
 def run_nemo_speech(audio_path: Path, model: dict[str, Any], locale: dict[str, Any]) -> str:
@@ -2284,9 +2442,17 @@ def run_nemo_speech_stream(pcm_path: Path, model: dict[str, Any], locale: dict[s
     session = NemoRealtimePCMSession(model, locale)
     frame_bytes = LIVE_PCM_FRAME_SAMPLES * 2
     pending = bytearray()
+    pcm_flags = os.O_RDONLY
+    if hasattr(os, "O_NOFOLLOW"):
+        pcm_flags |= os.O_NOFOLLOW
+    try:
+        pcm_fd = os.open(str(pcm_path), pcm_flags)
+    except OSError as exc:
+        raise ASRError(f"Refusing to open live PCM file {pcm_path}: {exc}") from None
     try:
         session.open_session()
-        with open(pcm_path, "rb", buffering=0) as handle:
+        with os.fdopen(pcm_fd, "rb", buffering=0) as handle:
+            pcm_fd = -1
             while True:
                 chunk = handle.read(frame_bytes)
                 if chunk:
@@ -2307,11 +2473,21 @@ def run_nemo_speech_stream(pcm_path: Path, model: dict[str, Any], locale: dict[s
             session.append_frame(tail, emit)
         session.finish(emit)
     except Exception as exc:
+        if pcm_fd >= 0:
+            try:
+                os.close(pcm_fd)
+            except OSError:
+                pass
         try:
-            emit({"type": "error", "message": str(exc)})
+            msg = redact_secret(str(exc), getattr(session, "token", None))
+            msg = redact_secret(msg, os.environ.get("LECTURE_NOTES_ASR_API_KEY"))
+            emit({"type": "error", "message": msg})
         except Exception:
-            pass
+            msg = redact_secret(str(exc), getattr(session, "token", None))
+            msg = redact_secret(msg, os.environ.get("LECTURE_NOTES_ASR_API_KEY"))
         session.close()
+        if isinstance(exc, ASRError) and msg != str(exc):
+            raise ASRError(msg) from None
         raise
 
 
@@ -2399,13 +2575,68 @@ def _require_api_key(provider_label: str) -> str:
     return key
 
 
+def _is_noncanonical_ipv4_literal(host: str) -> bool:
+    clean = host.rstrip(".")
+    if not clean or ":" in clean:
+        return False
+    parts = clean.split(".")
+    if len(parts) > 4:
+        return False
+    num_re = re.compile(r"^(?:0x[0-9a-f]+|[0-9]+)$", re.IGNORECASE)
+    if not all(num_re.fullmatch(p) for p in parts):
+        return False
+    try:
+        ipaddress.IPv4Address(clean)
+        return False
+    except ValueError:
+        return True
+
+
+_NAT64_WELL_KNOWN = ipaddress.IPv6Network("64:ff9b::/96")
+_NAT64_LOCAL_USE = ipaddress.IPv6Network("64:ff9b:1::/48")
+_SIIT_PREFIX = ipaddress.IPv6Network("::ffff:0:0/96")
+_TEREDO_PREFIX = ipaddress.IPv6Network("2001::/32")
+_SIXTOFOUR_PREFIX = ipaddress.IPv6Network("2002::/16")
+
+
+def _is_disallowed_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address, clean_host: str) -> bool:
+    if isinstance(ip, ipaddress.IPv6Address):
+        if (
+            ip.ipv4_mapped is not None
+            or ip.sixtofour is not None
+            or ip.teredo is not None
+            or ip in _NAT64_WELL_KNOWN
+            or ip in _NAT64_LOCAL_USE
+            or ip in _SIIT_PREFIX
+            or ip in _TEREDO_PREFIX
+            or ip in _SIXTOFOUR_PREFIX
+            or ip.is_site_local
+        ):
+            return True
+    if ip.is_loopback:
+        return clean_host not in ("127.0.0.1", "::1")
+    return (
+        ip.is_private
+        or ip.is_link_local
+        or ip.is_unspecified
+        or ip.is_reserved
+        or ip.is_multicast
+        or not ip.is_global
+    )
+
+
 def _is_link_local_or_metadata_host(host: str) -> bool:
-    clean = host.strip("[]").lower()
+    unbracketed = host.strip("[]")
+    if "%" in unbracketed:
+        return True
+    clean = unbracketed.rstrip(".").lower()
+    if clean in ("metadata.google.internal", "metadata"):
+        return True
     if clean.startswith("fe80:"):
         return True
     try:
         ip = ipaddress.ip_address(clean)
-        return ip.is_link_local
+        return _is_disallowed_ip(ip, clean)
     except ValueError:
         return False
 
@@ -2416,14 +2647,29 @@ def _normalize_openai_endpoint(base_url: str) -> str:
         raise ASRError("Missing custom OpenAI-compatible base URL (LECTURE_NOTES_CUSTOM_BASE_URL).")
     parsed = urllib.parse.urlparse(url)
     scheme = parsed.scheme.lower()
-    hostname = (parsed.hostname or "").lower()
-    if scheme not in ("http", "https") or not hostname:
+    raw_host = (parsed.hostname or "").lower()
+    clean_host = raw_host.rstrip(".")
+    if scheme not in ("http", "https") or not clean_host or raw_host.endswith(".."):
         raise ASRError("Custom OpenAI-compatible base URL must be a valid http(s) URL.")
+    try:
+        port = parsed.port
+    except ValueError:
+        raise ASRError("Custom OpenAI-compatible base URL has an invalid port.") from None
+    if port is not None and not (1 <= port <= 65535):
+        raise ASRError("Custom OpenAI-compatible base URL port must be between 1 and 65535.")
     if parsed.username or parsed.password or parsed.query or parsed.fragment:
         raise ASRError("Custom OpenAI-compatible base URL must not contain embedded credentials, query parameters, or fragments.")
-    if _is_link_local_or_metadata_host(hostname):
+    if _is_noncanonical_ipv4_literal(raw_host):
+        raise ASRError("Custom OpenAI-compatible base URL must not use non-canonical numeric/hex/octal IPv4 literals.")
+    if raw_host.endswith("."):
+        try:
+            ipaddress.ip_address(clean_host.strip("[]"))
+            raise ASRError("Custom OpenAI-compatible base URL must not use a trailing dot on an IP address.")
+        except ValueError:
+            pass
+    if _is_link_local_or_metadata_host(raw_host):
         raise ASRError("Custom OpenAI-compatible base URL must not target a link-local address.")
-    if scheme == "http" and hostname not in ("localhost", "127.0.0.1", "::1"):
+    if scheme == "http" and clean_host not in ("localhost", "127.0.0.1", "::1"):
         raise ASRError("Custom OpenAI-compatible base URL must use https:// for non-loopback hosts.")
     if url.endswith("/v1/audio/transcriptions"):
         return url
@@ -2446,9 +2692,17 @@ def _http_json_request(
             body = r.read().decode("utf-8", errors="replace")
             if not body.strip():
                 return {}
-            return json.loads(body)
+            parsed = json.loads(body)
+            if not isinstance(parsed, dict):
+                raise ASRError(f"{context_label} returned a non-object JSON response.")
+            return parsed
+    except ASRError:
+        raise
     except urllib.error.HTTPError as e:
-        detail = redact_secret(e.read().decode("utf-8", errors="replace"), secret)
+        try:
+            detail = redact_secret(e.read().decode("utf-8", errors="replace"), secret)
+        finally:
+            e.close()
         raise ASRError(f"{context_label} HTTP {e.code}: {detail[:1000]}") from None
     except Exception as e:
         raise ASRError(f"{context_label} request failed: {redact_secret(str(e), secret)}") from None
@@ -2542,6 +2796,8 @@ def run_llama_audio_transcriptions(audio_path: Path, model: dict[str, Any], loca
         to_wav16k_file(audio_path, wav_path)
         with wave.open(str(wav_path), "rb") as w:
             rate, frames = w.getframerate(), w.getnframes()
+        if rate <= 0:
+            raise ASRError("Invalid WAV sample rate.")
         ranges = iter_chunk_ranges(frames, rate, chunk_seconds)
         print(
             f"duration={frames / float(rate):.2f}s chunks={len(ranges)} model={model['id']} locale={locale_id}",
@@ -2714,7 +2970,10 @@ def _gemini_upload_file(api_key: str, audio_path: Path, mime_type: str) -> tuple
         with _open_url(start_req, timeout=HTTP_TIMEOUT, loopback=False) as r:
             upload_url = r.headers.get("X-Goog-Upload-URL") or r.headers.get("x-goog-upload-url")
     except urllib.error.HTTPError as e:
-        detail = redact_secret(e.read().decode("utf-8", errors="replace"), api_key)
+        try:
+            detail = redact_secret(e.read().decode("utf-8", errors="replace"), api_key)
+        finally:
+            e.close()
         raise ASRError(f"Gemini upload init HTTP {e.code}: {detail[:1000]}") from None
     except Exception as e:
         raise ASRError(f"Gemini upload init failed: {redact_secret(str(e), api_key)}") from None
@@ -2757,17 +3016,24 @@ def _gemini_upload_file(api_key: str, audio_path: Path, mime_type: str) -> tuple
     if state == "PROCESSING":
         clean_poll_name = file_name.lstrip("/")
         poll_deadline = time.monotonic() + 120.0
-        while state == "PROCESSING" and time.monotonic() < poll_deadline:
-            time.sleep(2.0)
-            poll_req = urllib.request.Request(
-                f"{GEMINI_API_BASE_URL.rstrip('/')}/v1beta/{clean_poll_name}",
-                headers={"x-goog-api-key": api_key},
-                method="GET",
-            )
-            poll_data = _http_json_request(poll_req, api_key, "Gemini file status")
-            state = str(poll_data.get("state") or "")
-            if state == "FAILED":
-                raise ASRError("Gemini reported uploaded audio processing FAILED.")
+        try:
+            while state == "PROCESSING" and time.monotonic() < poll_deadline:
+                time.sleep(2.0)
+                poll_req = urllib.request.Request(
+                    f"{GEMINI_API_BASE_URL.rstrip('/')}/v1beta/{clean_poll_name}",
+                    headers={"x-goog-api-key": api_key},
+                    method="GET",
+                )
+                poll_data = _http_json_request(poll_req, api_key, "Gemini file status")
+                poll_obj = poll_data.get("file") if isinstance(poll_data.get("file"), dict) else poll_data
+                state = str(poll_obj.get("state") or "")
+                if state == "FAILED":
+                    raise ASRError("Gemini reported uploaded audio processing FAILED.")
+            if state == "PROCESSING":
+                raise ASRError("Gemini uploaded audio processing timed out.")
+        except Exception:
+            _gemini_delete_file(api_key, file_name)
+            raise
 
     return file_uri, file_name
 
@@ -2793,7 +3059,7 @@ def _gemini_delete_file(api_key: str, file_name: str) -> None:
 
 def run_cloud_gemini(audio_path: Path, model: dict[str, Any], locale: dict[str, Any]) -> str:
     api_key = _require_api_key("Google Gemini")
-    api_model = str(model.get("apiModel") or "gemini-2.5-flash").strip()
+    api_model = str(model.get("apiModel") or "gemini-2.5-flash").strip().removeprefix("models/")
     mime_type = _guess_audio_mime(audio_path)
     prompt = _gemini_prompt(locale)
     endpoint = f"{GEMINI_API_BASE_URL.rstrip('/')}/v1beta/models/{urllib.parse.quote(api_model, safe='')}:generateContent"
@@ -2893,7 +3159,9 @@ def main(argv: list[str] | None = None) -> int:
     secret = os.environ.get("LECTURE_NOTES_ASR_API_KEY", "").strip() or None
 
     if args.stream_pcm:
-        pcm_path = Path(args.stream_pcm).expanduser().resolve()
+        pcm_path = Path(os.path.abspath(os.path.expanduser(args.stream_pcm)))
+        if pcm_path.is_symlink():
+            die(f"Error: Refusing to stream a symlink: {pcm_path}", code=1, secret=secret)
         try:
             catalog = load_catalog()
             model = find_model(catalog, args.model)
@@ -2917,10 +3185,12 @@ def main(argv: list[str] | None = None) -> int:
         die("audio_file and output_txt are required unless --stream-pcm is set.", code=2, secret=secret)
 
     audio_path = Path(args.audio_file).expanduser().resolve()
-    output_path = Path(args.output_txt).expanduser().resolve()
+    output_path = Path(os.path.abspath(os.path.expanduser(args.output_txt)))
 
     if not audio_path.is_file():
         die(f"Audio not found: {audio_path}", code=1, secret=secret)
+    if output_path.is_symlink():
+        die(f"Refusing to write output to a symlink: {output_path}", code=1, secret=secret)
 
     try:
         catalog = load_catalog()
@@ -2933,6 +3203,10 @@ def main(argv: list[str] | None = None) -> int:
         _write_private_text(output_path, text + "\n")
         if segments_out:
             _write_segments_sidecar(output_path, segments_out)
+        else:
+            sidecar = Path(str(output_path) + ".segments.json")
+            if sidecar.is_file() and not sidecar.is_symlink():
+                sidecar.unlink(missing_ok=True)
         print(text)
         print(f"Saved transcript: {output_path}")
         return 0

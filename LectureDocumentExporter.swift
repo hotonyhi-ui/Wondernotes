@@ -95,7 +95,10 @@ struct LectureExportPayload {
         case .summary:
             return !cleanedSummaryMarkdown.isEmpty
         case .transcript:
-            if let segs = timedTranscriptSegments, !segs.isEmpty { return true }
+            if let segs = timedTranscriptSegments,
+               segs.contains(where: { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+                return true
+            }
             return !cleanedTranscriptText.isEmpty
         }
     }
@@ -264,8 +267,10 @@ enum LectureDocumentExporter {
     }
 
     static func formatDuration(_ seconds: Double) -> String {
-        guard seconds.isFinite else { return "00:00" }
-        let total = max(0, Int(seconds.rounded()))
+        guard seconds.isFinite, seconds > 0 else { return "00:00" }
+        let rounded = seconds.rounded()
+        let maxSafe = Double(Int.max).nextDown
+        let total = Int(min(rounded, maxSafe))
         let h = total / 3600
         let m = (total % 3600) / 60
         let s = total % 60
@@ -493,7 +498,12 @@ enum LectureDocumentExporter {
 
         // Group inline tokens by line start using a single two-pointer pass (O(lines + tokens)).
         var tokensByLine: [Int: [ObsidianMarkdownEngine.InlineToken]] = [:]
-        let sortedTokens = doc.inlineTokens.sorted { $0.fullRange.location < $1.fullRange.location }
+        let sortedTokens = doc.inlineTokens.sorted {
+            if $0.fullRange.location != $1.fullRange.location {
+                return $0.fullRange.location < $1.fullRange.location
+            }
+            return $0.fullRange.length > $1.fullRange.length
+        }
         var lineCursor = 0
         for token in sortedTokens {
             let loc = token.fullRange.location
@@ -509,7 +519,6 @@ enum LectureDocumentExporter {
         }
 
         let out = NSMutableAttributedString()
-        var pendingTableRow = false
 
         for line in doc.lines {
             let lineTokens = (tokensByLine[line.lineRange.location] ?? []).sorted { $0.fullRange.location < $1.fullRange.location }
@@ -608,7 +617,6 @@ enum LectureDocumentExporter {
                 ]))
 
             case let .tableHeader(cellRanges):
-                pendingTableRow = true
                 let para = makeTableParagraphStyle(columnCount: max(1, cellRanges.count))
                 let cellFont = NSFont.systemFont(ofSize: 9.8, weight: .bold)
                 for (idx, cellRange) in cellRanges.enumerated() {
@@ -637,7 +645,6 @@ enum LectureDocumentExporter {
                 continue
 
             case let .tableRow(cellRanges, _):
-                pendingTableRow = true
                 let para = makeTableParagraphStyle(columnCount: max(1, cellRanges.count))
                 let cellFont = NSFont.systemFont(ofSize: 9.8, weight: .regular)
                 for (idx, cellRange) in cellRanges.enumerated() {
@@ -772,7 +779,8 @@ enum LectureDocumentExporter {
                 let para = NSMutableParagraphStyle()
                 para.paragraphSpacing = 2.5
                 let label = ns.substring(with: labelRange)
-                out.append(NSAttributedString(string: "\(label): ", attributes: [
+                let labelPrefix = label.hasSuffix(":") ? "\(label) " : "\(label): "
+                out.append(NSAttributedString(string: labelPrefix, attributes: [
                     .font: NSFont.systemFont(ofSize: 9.0, weight: .semibold),
                     .foregroundColor: PrintPalette.inkMuted,
                     .paragraphStyle: para,
@@ -800,9 +808,6 @@ enum LectureDocumentExporter {
                 ]))
 
             case .paragraph:
-                if pendingTableRow {
-                    pendingTableRow = false
-                }
                 let rawLine = ns.substring(with: line.lineRange)
                 if rawLine.trimmingCharacters(in: .whitespaces).isEmpty {
                     let para = NSMutableParagraphStyle()
@@ -863,7 +868,12 @@ enum LectureDocumentExporter {
 
         let relevant = tokens
             .filter { $0.fullRange.location >= range.location && NSMaxRange($0.fullRange) <= NSMaxRange(range) }
-            .sorted { $0.fullRange.location < $1.fullRange.location }
+            .sorted {
+                if $0.fullRange.location != $1.fullRange.location {
+                    return $0.fullRange.location < $1.fullRange.location
+                }
+                return $0.fullRange.length > $1.fullRange.length
+            }
 
         var cursor = range.location
         for token in relevant {
@@ -915,10 +925,14 @@ enum LectureDocumentExporter {
                 var attrs = baseAttrs
                 attrs[.foregroundColor] = PrintPalette.accentBlue
                 attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
-                if let url = URL(string: urlString),
+                let encoded = urlString.replacingOccurrences(of: " ", with: "%20")
+                if let url = URL(string: encoded) ?? URL(string: urlString),
                    let scheme = url.scheme?.lowercased() {
                     if scheme == "mailto" {
-                        attrs[.link] = url
+                        let recipient = url.absoluteString.dropFirst("mailto:".count).trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !recipient.isEmpty {
+                            attrs[.link] = url
+                        }
                     } else if (scheme == "http" || scheme == "https"),
                               let host = url.host,
                               !host.isEmpty {
@@ -949,25 +963,56 @@ enum LectureDocumentExporter {
                 result.append(NSAttributedString(string: ns.substring(with: fullRange), attributes: attrs))
 
             case let .boldItalic(_, _, contentRange, _):
-                var attrs = baseAttrs
-                attrs[.font] = deriveFont(from: baseFont, bold: true, italic: true)
-                result.append(NSAttributedString(string: ns.substring(with: contentRange), attributes: attrs))
+                result.append(renderInlineSlice(
+                    ns: ns,
+                    range: contentRange,
+                    tokens: relevant,
+                    baseFont: deriveFont(from: baseFont, bold: true, italic: true),
+                    baseColor: baseColor,
+                    baseBackground: baseBackground,
+                    strikethrough: strikethrough,
+                    paragraphStyle: paragraphStyle,
+                    includeTimestamps: includeTimestamps
+                ))
 
             case let .bold(_, _, contentRange, _):
-                var attrs = baseAttrs
-                attrs[.font] = deriveFont(from: baseFont, bold: true, italic: false)
-                result.append(NSAttributedString(string: ns.substring(with: contentRange), attributes: attrs))
+                result.append(renderInlineSlice(
+                    ns: ns,
+                    range: contentRange,
+                    tokens: relevant,
+                    baseFont: deriveFont(from: baseFont, bold: true, italic: false),
+                    baseColor: baseColor,
+                    baseBackground: baseBackground,
+                    strikethrough: strikethrough,
+                    paragraphStyle: paragraphStyle,
+                    includeTimestamps: includeTimestamps
+                ))
 
             case let .italic(_, _, contentRange, _):
-                var attrs = baseAttrs
-                attrs[.font] = deriveFont(from: baseFont, bold: false, italic: true)
-                result.append(NSAttributedString(string: ns.substring(with: contentRange), attributes: attrs))
+                result.append(renderInlineSlice(
+                    ns: ns,
+                    range: contentRange,
+                    tokens: relevant,
+                    baseFont: deriveFont(from: baseFont, bold: false, italic: true),
+                    baseColor: baseColor,
+                    baseBackground: baseBackground,
+                    strikethrough: strikethrough,
+                    paragraphStyle: paragraphStyle,
+                    includeTimestamps: includeTimestamps
+                ))
 
             case let .strikethrough(_, _, contentRange, _):
-                var attrs = baseAttrs
-                attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
-                attrs[.foregroundColor] = PrintPalette.inkMuted
-                result.append(NSAttributedString(string: ns.substring(with: contentRange), attributes: attrs))
+                result.append(renderInlineSlice(
+                    ns: ns,
+                    range: contentRange,
+                    tokens: relevant,
+                    baseFont: baseFont,
+                    baseColor: PrintPalette.inkMuted,
+                    baseBackground: baseBackground,
+                    strikethrough: true,
+                    paragraphStyle: paragraphStyle,
+                    includeTimestamps: includeTimestamps
+                ))
             }
 
             cursor = NSMaxRange(full)
@@ -982,10 +1027,14 @@ enum LectureDocumentExporter {
     }
 
     private static func deriveFont(from base: NSFont, bold: Bool, italic: Bool) -> NSFont {
+        let existingTraits = NSFontManager.shared.traits(of: base)
+        let wantBold = bold || existingTraits.contains(.boldFontMask)
+        let wantItalic = italic || existingTraits.contains(.italicFontMask)
         if base.pointSize == bodyFont.pointSize {
-            if bold && italic { return bodyBoldItalicFont }
-            if bold { return bodyBoldFont }
-            if italic { return bodyItalicFont }
+            if wantBold && wantItalic { return bodyBoldItalicFont }
+            if wantBold { return bodyBoldFont }
+            if wantItalic { return bodyItalicFont }
+            return base
         }
         var font = base
         if bold {

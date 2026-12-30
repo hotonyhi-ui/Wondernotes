@@ -12,7 +12,9 @@ import re
 import socket
 import ssl
 import subprocess
+import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
@@ -39,6 +41,9 @@ def load_script_module(name: str, path: Path) -> Any:
 
 asr_mod = load_script_module("asr_transcribe_mod", ASR_TRANSCRIBE_PATH)
 mgr_mod = load_script_module("manage_asr_servers_mod", MANAGE_SERVERS_PATH)
+granite_mod = load_script_module("transcribe_granite_mod", ROOT / "transcribe-granite-english")
+qwen_mod = load_script_module("transcribe_qwen_mod", ROOT / "transcribe-qwen-cantonese-hk")
+save_mod = load_script_module("save_lecture_note_mod", ROOT / "save-lecture-note")
 
 
 def make_wav(path: Path, duration_s: float = 0.2, rate: int = 16000) -> None:
@@ -843,8 +848,9 @@ class TestManageASRServers(unittest.TestCase):
         # 4. Redirect handler blocks authenticated redirects
         handler = asr_mod._NoAuthRedirectHandler()
         auth_req = asr_mod.urllib.request.Request("https://api.openai.com/v1/x", headers={"Authorization": "Bearer secret"})
-        with self.assertRaises(urllib.error.HTTPError):
+        with self.assertRaises(urllib.error.HTTPError) as redirect_ctx:
             handler.redirect_request(auth_req, None, 302, "Found", {}, "https://evil.example/steal")
+        redirect_ctx.exception.close()
 
         # 5. Multipart CRLF sanitization
         body, _ = asr_mod._encode_multipart([("k", "v")], "file", 'bad\r\nX-Injected: 1".wav', b"data", "audio/wav")
@@ -868,7 +874,7 @@ class TestManageASRServers(unittest.TestCase):
         self.assertTrue(mgr_mod._is_managed_server_args("/opt/app/nemo-speech serve --host 127.0.0.1 --port 8187", expected_port=8187))
         self.assertFalse(mgr_mod._is_managed_server_args("/usr/bin/tail -f /tmp/nemo-speech.log"))
         spaced = (
-            "/Users/tony/Library/Application Support/Lecture Notes/tools/"
+            "/Users/example/Library/Application Support/Lecture Notes/tools/"
             "nemo-speech/nemo-speech serve --host 127.0.0.1 --port 8188"
         )
         self.assertTrue(mgr_mod._is_managed_server_args(spaced, expected_port=8188))
@@ -876,13 +882,13 @@ class TestManageASRServers(unittest.TestCase):
         self.assertEqual(asr_mod._executable_name_from_ps_args(spaced), "nemo-speech")
         self.assertTrue(asr_mod._ps_args_have_port(spaced, 8188))
         llama_spaced = (
-            "/Users/tony/Library/Application Support/Lecture Notes/tools/"
+            "/Users/example/Library/Application Support/Lecture Notes/tools/"
             "llama-b13418/llama-server --host 127.0.0.1 --port 8181"
         )
         self.assertTrue(mgr_mod._is_managed_server_args(llama_spaced, expected_port=8181))
         self.assertEqual(asr_mod._executable_name_from_ps_args(llama_spaced), "llama-server")
         self.assertTrue(asr_mod._ps_args_have_port(llama_spaced, 8181))
-        llama_spaced_main = "/Users/tony/Library/Application Support/Lecture Notes/tools/llama-b13418/llama-server --host 127.0.0.1 --port 8185"
+        llama_spaced_main = "/Users/example/Library/Application Support/Lecture Notes/tools/llama-b13418/llama-server --host 127.0.0.1 --port 8185"
         self.assertTrue(mgr_mod._is_managed_server_args(llama_spaced_main, expected_port=8185))
         self.assertEqual(asr_mod._executable_name_from_ps_args(llama_spaced_main), "llama-server")
         self.assertTrue(asr_mod._ps_args_have_port(llama_spaced_main, 8185))
@@ -1160,6 +1166,653 @@ class TestNemotronCatalogAndEngine(unittest.TestCase):
         body = captured[0].data or b""
         self.assertIn(b"zh-CN", body)
         self.assertIn(b"full.wav", body)
+
+
+class _ScriptedFakeSocket:
+    """Fake socket yielding scripted byte chunks or raising scripted exceptions."""
+
+    def __init__(self, script: list[bytes | BaseException]) -> None:
+        self._script = list(script)
+        self.sent: list[bytes] = []
+        self.closed = False
+        self.timeout: float | None = 30.0
+
+    def settimeout(self, t: float | None) -> None:
+        self.timeout = t
+
+    def gettimeout(self) -> float | None:
+        return self.timeout
+
+    def sendall(self, data: bytes) -> None:
+        self.sent.append(data)
+
+    def recv(self, _bufsize: int) -> bytes:
+        if not self._script:
+            return b""
+        item = self._script.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _ws_server_frame(opcode: int, payload: bytes, fin: bool = True) -> bytes:
+    first = (0x80 if fin else 0x00) | (opcode & 0x0F)
+    length = len(payload)
+    if length < 126:
+        header = bytes([first, length])
+    elif length < 65536:
+        header = bytes([first, 126]) + length.to_bytes(2, "big")
+    else:
+        header = bytes([first, 127]) + length.to_bytes(8, "big")
+    return header + payload
+
+
+class TestM3BugAuditRegressions(unittest.TestCase):
+    def test_m3_03_websocket_mid_frame_and_fragment_timeout_preserves_framing(self) -> None:
+        payload1 = b'{"type":"partial","text":"hello"}'
+        frame1 = _ws_server_frame(0x1, payload1, fin=True)
+        # Split right after the 2-byte header, raise socket.timeout, then deliver payload.
+        sock = _ScriptedFakeSocket([frame1[:2], socket.timeout(), frame1[2:]])
+        ws = asr_mod._LocalWebSocket.__new__(asr_mod._LocalWebSocket)
+        ws.sock = sock
+        ws.buf = bytearray()
+        ws._send_lock = threading.Lock()
+        ws._fragments = []
+        ws._total_bytes = 0
+        ws._in_msg = False
+
+        with self.assertRaises(socket.timeout):
+            ws.recv_text()
+        self.assertEqual(ws.recv_text(), payload1.decode("utf-8"))
+
+        # Multi-fragment message split across a timeout boundary.
+        frag_a = _ws_server_frame(0x1, b'{"part":', fin=False)
+        frag_b = _ws_server_frame(0x0, b'1}', fin=True)
+        ws.sock = _ScriptedFakeSocket([frag_a, socket.timeout(), frag_b])
+        with self.assertRaises(socket.timeout):
+            ws.recv_text()
+        self.assertEqual(ws.recv_text(), '{"part":1}')
+
+        # Stalled partial header must raise socket.timeout instead of spinning forever.
+        ws.sock = _ScriptedFakeSocket([b"\x81\x10", socket.timeout(), socket.timeout()])
+        with self.assertRaises(socket.timeout):
+            ws.recv_text()
+
+    def test_m3_04_websocket_handshake_closes_socket_on_error_and_accepts_101_without_reason(self) -> None:
+        bad_sock = _ScriptedFakeSocket([b"HTTP/1.1 403 Forbidden\r\n\r\n"])
+        with mock.patch.object(asr_mod.socket, "create_connection", return_value=bad_sock):
+            with self.assertRaises(asr_mod.ASRError):
+                asr_mod._LocalWebSocket("127.0.0.1", 8184, "/v1/realtime")
+        self.assertTrue(bad_sock.closed)
+
+        class _AcceptSocket(_ScriptedFakeSocket):
+            def __init__(self) -> None:
+                super().__init__([])
+
+            def sendall(self, data: bytes) -> None:
+                super().sendall(data)
+                text = data.decode("ascii")
+                m = re.search(r"Sec-WebSocket-Key:\s*(\S+)", text)
+                assert m is not None
+                import base64
+                import hashlib
+                acc = base64.b64encode(
+                    hashlib.sha1((m.group(1) + asr_mod.WS_GUID).encode("ascii")).digest()
+                ).decode("ascii")
+                self._script = [
+                    InterruptedError(4, "EINTR"),
+                    f"HTTP/1.1 101\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: {acc}\r\n\r\n".encode("ascii"),
+                ]
+
+        ok_sock = _AcceptSocket()
+        with mock.patch.object(asr_mod.socket, "create_connection", return_value=ok_sock):
+            ws = asr_mod._LocalWebSocket("127.0.0.1", 8184, "/v1/realtime")
+            ws.close()
+
+    def test_m3_05_gemini_live_websocket_has_send_lock(self) -> None:
+        ws = asr_mod._GeminiLiveWebSocket.__new__(asr_mod._GeminiLiveWebSocket)
+        overlap = False
+        in_send = 0
+        count_lock = threading.Lock()
+
+        class _ConcurrencyCheckingSocket(_ScriptedFakeSocket):
+            def sendall(self, data: bytes) -> None:
+                nonlocal overlap, in_send
+                with count_lock:
+                    in_send += 1
+                    if in_send > 1:
+                        overlap = True
+                time.sleep(0.02)
+                with count_lock:
+                    in_send -= 1
+                super().sendall(data)
+
+        sock = _ConcurrencyCheckingSocket([])
+        ws._init_ws_state(sock)
+
+        t1 = threading.Thread(target=lambda: ws.send_json({"a": 1}))
+        t2 = threading.Thread(target=lambda: ws._send_frame(0xA, b"pong"))
+        t1.start()
+        t2.start()
+        t1.join()
+        t2.join()
+        self.assertFalse(overlap)
+        self.assertEqual(len(sock.sent), 2)
+
+    def test_m3_06_cloud_opener_enforces_tls12_and_blocks_cross_origin_redirects(self) -> None:
+        https_handlers = [h for h in asr_mod._CLOUD_OPENER.handlers if isinstance(h, asr_mod.urllib.request.HTTPSHandler)]
+        self.assertTrue(https_handlers)
+        ctx = https_handlers[0]._context
+        self.assertIsNotNone(ctx)
+        self.assertGreaterEqual(ctx.minimum_version, ssl.TLSVersion.TLSv1_2)
+
+        handler = asr_mod._NoAuthRedirectHandler()
+        unauth_req = asr_mod.urllib.request.Request("https://api.example.com/v1/x")
+        with self.assertRaises(urllib.error.HTTPError) as cross_ctx:
+            handler.redirect_request(unauth_req, None, 302, "Found", {}, "https://other.example/x")
+        cross_ctx.exception.close()
+
+        same_origin_rel = handler.redirect_request(unauth_req, None, 302, "Found", {}, "/v1/y")
+        self.assertIsNotNone(same_origin_rel)
+        self.assertEqual(same_origin_rel.full_url, "https://api.example.com/v1/y")
+
+    def test_m3_07_llama_chat_error_redacts_key_and_rejects_malformed_json(self) -> None:
+        secret = "local-secret-key-9876"
+
+        def fail_http(req: Any, timeout: float = 0) -> Any:
+            raise urllib.error.HTTPError(
+                req.full_url,
+                500,
+                "Server Error",
+                {},
+                io.BytesIO(f"bad token {secret}".encode("utf-8")),
+            )
+
+        with mock.patch.object(asr_mod.urllib.request, "urlopen", side_effect=fail_http):
+            with self.assertRaises(asr_mod.ASRError) as err_ctx:
+                asr_mod._transcribe_llama_chat_chunk(8181, b"RIFF", "granite", None, server_api_key=secret)
+        self.assertNotIn(secret, str(err_ctx.exception))
+        self.assertIn("[REDACTED]", str(err_ctx.exception))
+
+        with mock.patch.object(asr_mod.urllib.request, "urlopen", return_value=FakeHTTPResponse({"choices": []})):
+            with self.assertRaises(asr_mod.ASRError):
+                asr_mod._transcribe_llama_chat_chunk(8181, b"RIFF", "granite", None)
+
+        with mock.patch.object(asr_mod.urllib.request, "urlopen", return_value=FakeHTTPResponse("[]")):
+            req = asr_mod.urllib.request.Request("https://api.openai.com/v1/audio/transcriptions")
+            with self.assertRaises(asr_mod.ASRError):
+                asr_mod._http_json_request(req, None, "Test")
+
+    def test_m3_08_gemini_upload_polling_unwraps_file_and_cleans_up_on_timeout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = Path(tmp) / "a.wav"
+            wav.write_bytes(b"0")
+            deleted: list[str] = []
+            poll_count = 0
+
+            def fake_wrapped_poll(req: Any, timeout: float = 0) -> FakeHTTPResponse:
+                nonlocal poll_count
+                if req.full_url.endswith("/upload/v1beta/files"):
+                    return FakeHTTPResponse("", headers={"X-Goog-Upload-URL": "https://generativelanguage.googleapis.com/upload/v1beta/files?upload_id=1"})
+                if "upload_id=1" in req.full_url:
+                    return FakeHTTPResponse({"file": {"name": "files/poll1", "uri": "https://generativelanguage.googleapis.com/v1beta/files/poll1", "state": "PROCESSING"}})
+                if req.get_method() == "GET":
+                    poll_count += 1
+                    return FakeHTTPResponse({"file": {"name": "files/poll1", "state": "PROCESSING" if poll_count == 1 else "ACTIVE"}})
+                raise AssertionError(f"Unexpected {req.get_method()} {req.full_url}")
+
+            with mock.patch.object(asr_mod.time, "sleep", return_value=None):
+                with mock.patch.object(asr_mod.urllib.request, "urlopen", side_effect=fake_wrapped_poll):
+                    uri, name = asr_mod._gemini_upload_file("k", wav, "audio/wav")
+            self.assertEqual(name, "files/poll1")
+            self.assertEqual(poll_count, 2)
+
+            def fake_failed_poll(req: Any, timeout: float = 0) -> FakeHTTPResponse:
+                if req.full_url.endswith("/upload/v1beta/files"):
+                    return FakeHTTPResponse("", headers={"X-Goog-Upload-URL": "https://generativelanguage.googleapis.com/upload/v1beta/files?upload_id=2"})
+                if "upload_id=2" in req.full_url:
+                    return FakeHTTPResponse({"file": {"name": "files/fail2", "uri": "https://generativelanguage.googleapis.com/v1beta/files/fail2", "state": "PROCESSING"}})
+                if req.get_method() == "GET":
+                    return FakeHTTPResponse({"file": {"name": "files/fail2", "state": "FAILED"}})
+                if req.get_method() == "DELETE":
+                    deleted.append(req.full_url)
+                    return FakeHTTPResponse({})
+                raise AssertionError(f"Unexpected {req.get_method()} {req.full_url}")
+
+            with mock.patch.object(asr_mod.time, "sleep", return_value=None):
+                with mock.patch.object(asr_mod.urllib.request, "urlopen", side_effect=fake_failed_poll):
+                    with self.assertRaises(asr_mod.ASRError):
+                        asr_mod._gemini_upload_file("k", wav, "audio/wav")
+            self.assertEqual(deleted, ["https://generativelanguage.googleapis.com/v1beta/files/fail2"])
+
+    def test_m3_09_rejects_ipv4_mapped_ipv6_link_local(self) -> None:
+        for bad_url in (
+            "https://[::ffff:169.254.169.254]/v1",
+            "http://[fe80::1%en0]/v1",
+        ):
+            with self.assertRaises(asr_mod.ASRError, msg=f"Should reject {bad_url}"):
+                asr_mod._normalize_openai_endpoint(bad_url)
+
+    def test_m3_10_main_refuses_symlink_output_and_stream_pcm(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            wav = tmp_path / "in.wav"
+            make_wav(wav)
+            victim = tmp_path / "victim.txt"
+            victim.write_text("KEEP", encoding="utf-8")
+            sym_out = tmp_path / "out-link.txt"
+            sym_out.symlink_to(victim)
+
+            with mock.patch.object(asr_mod, "dispatch", return_value="overwritten"):
+                with mock.patch("sys.stderr", io.StringIO()):
+                    with self.assertRaises(SystemExit) as cm:
+                        asr_mod.main([str(wav), str(sym_out), "--model", "whisper-large-v3-turbo", "--locale", "en_US"])
+            self.assertEqual(cm.exception.code, 1)
+            self.assertEqual(victim.read_text(encoding="utf-8"), "KEEP")
+
+            pcm_real = tmp_path / "real.pcm"
+            pcm_real.write_bytes(b"\x00\x00")
+            pcm_link = tmp_path / "link.pcm"
+            pcm_link.symlink_to(pcm_real)
+            with mock.patch("sys.stderr", io.StringIO()):
+                with self.assertRaises(SystemExit) as cm2:
+                    asr_mod.main(["--stream-pcm", str(pcm_link), "--model", "voxtral-mini-4b-rt"])
+            self.assertEqual(cm2.exception.code, 1)
+
+    def test_m3_11_private_write_handles_partial_writes_and_tightens_permissions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            target = tmp_path / "out.txt"
+            target.write_text("old", encoding="utf-8")
+            os.chmod(target, 0o644)
+            payload = "A" * 50
+
+            orig_write = os.write
+
+            def short_write(fd: int, data: Any) -> int:
+                chunk = bytes(data)[:5]
+                return orig_write(fd, chunk)
+
+            with mock.patch("os.write", side_effect=short_write):
+                asr_mod._write_private_text(target, payload)
+            self.assertEqual(target.read_text(encoding="utf-8"), payload)
+            self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+
+            vault = tmp_path / "vault"
+            vault.mkdir()
+            note = vault / "n.md"
+            with mock.patch("os.write", side_effect=short_write):
+                save_mod.write_exclusive_private(note, vault, payload)
+            self.assertEqual(note.read_text(encoding="utf-8"), payload)
+
+    def test_m3_12_save_lecture_note_untitled_same_second_collision_never_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            vault = tmp_path / "vault"
+            vault.mkdir()
+            summary = tmp_path / "lecture-2026-01-01_10-00-00.summary.md"
+            transcript = tmp_path / "lecture-2026-01-01_10-00-00.txt"
+            summary.write_text("# Summary\n", encoding="utf-8")
+            transcript.write_text("hello", encoding="utf-8")
+            (vault / "lecture-2026-01-01_10-00-00.md").write_text("existing1", encoding="utf-8")
+
+            fixed_now = mock.Mock()
+            fixed_now.strftime.return_value = "2026-01-01_10-00-00"
+            with mock.patch.object(save_mod, "datetime") as dt_mock:
+                dt_mock.now.return_value = fixed_now
+                with mock.patch.object(sys, "argv", ["save-lecture-note", str(summary), str(transcript), "--vault", str(vault)]):
+                    with mock.patch("sys.stdout", io.StringIO()) as out_buf:
+                        save_mod.main()
+            created = Path(out_buf.getvalue().strip().splitlines()[-1])
+            self.assertTrue(created.is_file())
+            self.assertEqual(created.name, "lecture-2026-01-01_10-00-00 2.md")
+
+    def test_m3_13_server_startup_timeout_terminates_orphan_and_cleans_pidfile(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            models_dir = tmp_path / "models"
+            models_dir.mkdir()
+            model_dir = models_dir / "granite"
+            model_dir.mkdir()
+            model_file = model_dir / "m.gguf"
+            model_file.write_bytes(b"gguf")
+            fake_bin = tmp_path / "llama-server"
+            fake_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+
+            fake_proc = mock.Mock()
+            fake_proc.pid = 44444
+            fake_proc.poll.return_value = None
+            lock = mock.Mock()
+
+            model = {"id": "granite-5.0-2b", "name": "Granite", "port": 8181, "modelDir": "granite", "files": [{"role": "model", "filename": "m.gguf"}]}
+            with (
+                mock.patch.object(asr_mod, "MODELS_DIR", models_dir),
+                mock.patch.object(asr_mod, "LLAMA_BIN", fake_bin),
+                mock.patch.object(asr_mod, "_acquire_server_lock", return_value=lock),
+                mock.patch.object(asr_mod, "_release_server_lock"),
+                mock.patch.object(asr_mod, "_stop_other_servers"),
+                mock.patch.object(asr_mod, "_server_ready", return_value=False),
+                mock.patch.object(asr_mod, "SERVER_READY_TIMEOUT", 0.05),
+                mock.patch.object(asr_mod.subprocess, "Popen", return_value=fake_proc),
+                mock.patch.object(asr_mod.time, "sleep", return_value=None),
+            ):
+                with self.assertRaises(asr_mod.ASRError):
+                    asr_mod.ensure_llama_server(model)
+
+            fake_proc.terminate.assert_called_once()
+            self.assertFalse((model_dir / "llama-server.pid").exists())
+            self.assertFalse((model_dir / ".llama-server.key").exists())
+
+            with self.assertRaises(asr_mod.ASRError):
+                asr_mod.ensure_llama_server({"id": "bad", "port": "not-an-int"})
+
+    def test_m3_14_manager_ignores_symlink_pidfile_and_cross_port_pid_and_zombies(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            mdir = Path(tmp)
+            real_pid = mdir / "other.pid"
+            real_pid.write_text("12345\n", encoding="utf-8")
+            sym_pid = mdir / "llama-server.pid"
+            sym_pid.symlink_to(real_pid)
+            cfg = {"server_key": "granite", "name": "Granite", "port": 8181, "dir": mdir, "pidfile": "llama-server.pid"}
+
+            with mock.patch.object(mgr_mod, "_pid_alive", return_value=True):
+                with mock.patch.object(mgr_mod, "_ps_args", return_value="/opt/llama-server --port 8181"):
+                    with mock.patch.object(mgr_mod.subprocess, "run", return_value=mock.Mock(returncode=1, stdout="")):
+                        self.assertIsNone(mgr_mod.find_server_pid(cfg))
+
+            sym_pid.unlink()
+            sym_pid.write_text("12345\n", encoding="utf-8")
+            with mock.patch.object(mgr_mod, "_pid_alive", return_value=True):
+                with mock.patch.object(mgr_mod, "_ps_args", return_value="/opt/llama-server --port 8182"):
+                    with mock.patch.object(mgr_mod, "health_ok", return_value=True):
+                        with mock.patch.object(mgr_mod.subprocess, "run", return_value=mock.Mock(returncode=1, stdout="")):
+                            self.assertIsNone(mgr_mod.find_server_pid(cfg))
+
+        # Zombie process must not be considered alive.
+        with mock.patch.object(mgr_mod.os, "kill", return_value=None):
+            with mock.patch.object(mgr_mod.subprocess, "run", return_value=mock.Mock(returncode=0, stdout="Z+\n")):
+                self.assertFalse(mgr_mod._pid_alive(99999))
+
+    def test_m3_15_zero_frame_chunk_ranges_and_malformed_choices_handled(self) -> None:
+        self.assertEqual(asr_mod.iter_chunk_ranges(0, 16000, 30.0), [])
+        self.assertEqual(qwen_mod.iter_chunk_ranges(0, 16000, 30.0), [])
+
+        with mock.patch.object(granite_mod._LOOPBACK_OPENER, "open", return_value=FakeHTTPResponse({"choices": []})):
+            with mock.patch("sys.stderr", io.StringIO()):
+                with self.assertRaises(SystemExit) as cm:
+                    granite_mod.transcribe_wav_bytes(b"RIFF")
+            self.assertEqual(cm.exception.code, 1)
+
+        with mock.patch.object(qwen_mod._LOOPBACK_OPENER, "open", return_value=FakeHTTPResponse({"choices": [{"message": {"content": None}}]})):
+            text, _finish, _usage = qwen_mod.transcribe_wav_bytes(b"RIFF")
+            self.assertEqual(text, "")
+
+        def fail_http(req: Any, timeout: float = 0) -> Any:
+            raise urllib.error.HTTPError(req.full_url, 500, "Server Error", {}, io.BytesIO(b"boom"))
+
+        with mock.patch.object(granite_mod._LOOPBACK_OPENER, "open", side_effect=fail_http):
+            with mock.patch("sys.stderr", io.StringIO()):
+                with self.assertRaises(SystemExit) as cm2:
+                    granite_mod.transcribe_wav_bytes(b"RIFF")
+            self.assertEqual(cm2.exception.code, 1)
+
+        with mock.patch.object(qwen_mod._LOOPBACK_OPENER, "open", side_effect=fail_http):
+            with mock.patch("sys.stderr", io.StringIO()):
+                with self.assertRaises(SystemExit) as cm3:
+                    qwen_mod.transcribe_wav_bytes(b"RIFF")
+            self.assertEqual(cm3.exception.code, 1)
+
+    def test_m3_16_ps_args_does_not_match_managed_binary_in_arguments(self) -> None:
+        for evil_args in (
+            "python3 /tmp/foo/llama-server --port 18181",
+            "/usr/bin/python3 /tmp/foo/llama-server --port 18181",
+            "/usr/bin/env llama-server --port 18181",
+            "/usr/bin/python3 -m http.server /tmp/nemo-speech --port 8187",
+        ):
+            self.assertNotIn(
+                mgr_mod._executable_name_from_ps_args(evil_args),
+                mgr_mod.MANAGED_BINARIES,
+                f"mgr_mod misidentified {evil_args}",
+            )
+            self.assertFalse(mgr_mod._is_managed_server_args(evil_args, expected_port=18181))
+            self.assertNotIn(
+                asr_mod._executable_name_from_ps_args(evil_args),
+                asr_mod._MANAGED_SERVER_NAMES,
+                f"asr_mod misidentified {evil_args}",
+            )
+
+        with mock.patch.object(mgr_mod, "_ps_comm", return_value="/usr/bin/python3", create=True):
+            self.assertFalse(
+                mgr_mod._is_managed_server_args(
+                    "/opt/llama-server --port 8181",
+                    expected_port=8181,
+                    comm="/usr/bin/python3",
+                )
+            )
+
+    def test_m3_17_normalize_openai_endpoint_validates_port_numeric_ipv4_and_trailing_dot(self) -> None:
+        for bad_url in (
+            "https://api.example.com:65536/v1",
+            "https://api.example.com:0/v1",
+            "https://0xa9fea9fe/v1",
+            "https://2852039166/v1",
+            "https://0177.0.0.1/v1",
+            "http://0177.0.0.1/v1",
+            "https://169.254.169.254./v1",
+        ):
+            with self.assertRaises(asr_mod.ASRError, msg=f"Should reject {bad_url}"):
+                asr_mod._normalize_openai_endpoint(bad_url)
+
+        self.assertEqual(
+            asr_mod._normalize_openai_endpoint("http://localhost./v1"),
+            "http://localhost./v1/audio/transcriptions",
+        )
+
+    def test_m3_18_ssl_want_read_and_write_treated_as_temporary_socket_error(self) -> None:
+        self.assertTrue(asr_mod._is_temporary_socket_error(ssl.SSLWantReadError()))
+        self.assertTrue(asr_mod._is_temporary_socket_error(ssl.SSLWantWriteError()))
+
+    def test_m3_19_build_servers_detects_symlinked_model_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            models_dir = tmp_path / "models"
+            models_dir.mkdir()
+            outside = tmp_path / "outside"
+            outside.mkdir()
+            (outside / "granite-speech-5.0-2b-Q8_0.gguf").write_bytes(b"abc")
+            (outside / "mmproj-model-f16.gguf").write_bytes(b"def")
+            (models_dir / "granite-speech-5.0-2b").symlink_to(outside)
+
+            servers = mgr_mod.build_servers(CATALOG_PATH, models_dir)
+            self.assertFalse(mgr_mod.is_model_installed(servers["granite"]))
+
+    def test_m3_20_secret_redaction_bidi_sanitization_and_notes_decode_error(self) -> None:
+        server_token = "local-llama-key-TOKEN-9999"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            mdir = tmp_path / "model"
+            mdir.mkdir()
+            (mdir / ".llama-server.key").write_text(server_token + "\n", encoding="utf-8")
+
+            def fail_http(req: Any, timeout: float = 0) -> Any:
+                raise urllib.error.HTTPError(
+                    req.full_url,
+                    500,
+                    "Error",
+                    {},
+                    io.BytesIO(f"bad key {server_token}".encode("utf-8")),
+                )
+
+            with mock.patch.object(granite_mod, "MODEL_DIR", mdir):
+                with mock.patch.object(granite_mod._LOOPBACK_OPENER, "open", side_effect=fail_http):
+                    err = io.StringIO()
+                    with mock.patch("sys.stderr", err):
+                        with self.assertRaises(SystemExit):
+                            granite_mod.transcribe_wav_bytes(b"RIFF")
+                    self.assertNotIn(server_token, err.getvalue())
+                    self.assertIn("[REDACTED]", err.getvalue())
+
+            with mock.patch.object(qwen_mod, "MODEL_DIR", mdir):
+                with mock.patch.object(qwen_mod._LOOPBACK_OPENER, "open", side_effect=fail_http):
+                    err = io.StringIO()
+                    with mock.patch("sys.stderr", err):
+                        with self.assertRaises(SystemExit):
+                            qwen_mod.transcribe_wav_bytes(b"RIFF")
+                    self.assertNotIn(server_token, err.getvalue())
+                    self.assertIn("[REDACTED]", err.getvalue())
+
+            pcm = tmp_path / "live.pcm"
+            pcm.write_bytes(b"\x00\x00" * 10)
+            fake_session = mock.Mock()
+            fake_session.token = server_token
+            fake_session.open_session.side_effect = asr_mod.ASRError(f"ws failed with {server_token}")
+            out_buf = io.StringIO()
+            with mock.patch.object(asr_mod, "RealtimePCMSession", return_value=fake_session):
+                with mock.patch("sys.stdout", out_buf):
+                    with self.assertRaises(asr_mod.ASRError):
+                        asr_mod.run_llama_realtime_stream(pcm, {"id": "voxtral-mini-4b-rt"}, {"id": "en_US"})
+            self.assertNotIn(server_token, out_buf.getvalue())
+            self.assertIn("[REDACTED]", out_buf.getvalue())
+
+            # save-lecture-note strips bidi controls and handles non-UTF-8 --notes cleanly.
+            self.assertEqual(save_mod.sanitize_title("Lec\u202eture\u20661\u200f"), "Lecture1")
+            vault = tmp_path / "vault"
+            summary = tmp_path / "lecture-2026-01-01_10-00-00.summary.md"
+            transcript = tmp_path / "lecture-2026-01-01_10-00-00.txt"
+            bad_notes = tmp_path / "bad-notes.txt"
+            summary.write_text("# S\n", encoding="utf-8")
+            transcript.write_text("T\n", encoding="utf-8")
+            bad_notes.write_bytes(b"\xff\xfe\x00\x80")
+            err = io.StringIO()
+            with mock.patch.object(
+                sys,
+                "argv",
+                ["save-lecture-note", str(summary), str(transcript), "--vault", str(vault), "--notes", str(bad_notes)],
+            ):
+                with mock.patch("sys.stderr", err):
+                    with self.assertRaises(SystemExit) as cm:
+                        save_mod.main()
+            self.assertEqual(cm.exception.code, 3)
+
+    def test_m3_21_realtime_drain_restores_socket_timeout(self) -> None:
+        fake_sock = _ScriptedFakeSocket([socket.timeout()])
+        fake_sock.settimeout(60.0)
+        ws = asr_mod._LocalWebSocket.__new__(asr_mod._LocalWebSocket)
+        ws._init_ws_state(fake_sock)
+
+        rt = asr_mod.RealtimePCMSession.__new__(asr_mod.RealtimePCMSession)
+        rt.ws = ws
+        rt.deltas = []
+        rt._drain(lambda _ev: None, until_done=False, timeout=0.01)
+        self.assertEqual(fake_sock.gettimeout(), 60.0)
+
+        fake_sock2 = _ScriptedFakeSocket([socket.timeout()])
+        fake_sock2.settimeout(60.0)
+        ws2 = asr_mod._LocalWebSocket.__new__(asr_mod._LocalWebSocket)
+        ws2._init_ws_state(fake_sock2)
+        nemo = asr_mod.NemoRealtimePCMSession.__new__(asr_mod.NemoRealtimePCMSession)
+        nemo.ws = ws2
+        nemo.deltas = []
+        nemo.origin_seconds = 0.0
+        nemo.segment_start = 0.0
+        nemo.bytes_in_session = 0
+        nemo._drain(lambda _ev: None, until_committed=False, timeout=0.01)
+        self.assertEqual(fake_sock2.gettimeout(), 60.0)
+
+    def test_m3_22_gemini_live_stream_rollover_forwards_segment_timestamps(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pcm = Path(tmp) / "live.pcm"
+            pcm.write_bytes(b"\x01\x00" * (asr_mod.LIVE_PCM_FRAME_SAMPLES * 2))
+
+            class _RolloverSession:
+                call_count = 0
+
+                def __init__(self, *_args: Any, origin_seconds: float = 0.0) -> None:
+                    self.origin_seconds = origin_seconds
+                    self.samples_sent = 0
+                    self.idx = _RolloverSession.call_count
+                    _RolloverSession.call_count += 1
+
+                def open_session(self) -> None:
+                    return None
+
+                def send_pcm(self, pcm_bytes: bytes) -> None:
+                    self.samples_sent += len(pcm_bytes) // 2
+
+                def snapshot(self) -> tuple[list[str], str, list[dict[str, Any]], bool, str | None]:
+                    return [], "", [], False, None
+
+                def needs_rollover(self) -> bool:
+                    return self.idx == 0
+
+                def finish(self) -> tuple[list[str], list[dict[str, Any]]]:
+                    if self.idx == 0:
+                        return ["rollover phrase"], [{"start": 0.1, "end": 0.9, "text": "rollover phrase"}]
+                    return ["end phrase"], [{"start": 1.0, "end": 1.8, "text": "end phrase"}]
+
+                def close(self) -> None:
+                    return None
+
+            emitted: list[dict[str, Any]] = []
+            with mock.patch.dict(os.environ, {"LECTURE_NOTES_ASR_API_KEY": "AIzaTEST-1234"}, clear=False):
+                with mock.patch.object(asr_mod, "GeminiLiveSession", _RolloverSession):
+                    with mock.patch.object(sys, "stdin", io.StringIO("stop\n")):
+                        with mock.patch("sys.stdout", io.StringIO()) as out_buf:
+                            asr_mod.run_gemini_live_stream(pcm, {"id": "gemini-transcribe-live-1"}, {"id": "en_US"})
+            for line in out_buf.getvalue().splitlines():
+                if line.strip():
+                    emitted.append(json.loads(line))
+
+            finals = [e for e in emitted if e.get("type") == "final"]
+            self.assertEqual(len(finals), 2)
+            self.assertEqual(finals[0].get("start"), 0.1)
+            self.assertEqual(finals[0].get("end"), 0.9)
+            self.assertEqual(finals[1].get("start"), 1.0)
+            self.assertEqual(finals[1].get("end"), 1.8)
+
+    def test_g2_s1_01_normalize_openai_endpoint_blocks_nat64_ula_mapped_and_transition_ipv6(self) -> None:
+        for bad_url in (
+            "https://[64:ff9b::169.254.169.254]/v1",
+            "https://[64:ff9b::a9fe:a9fe]/v1",
+            "https://[64:ff9b::127.0.0.1]/v1",
+            "https://[64:ff9b:1::1]/v1",
+            "https://[::ffff:127.0.0.1]/v1",
+            "https://[::ffff:0.0.0.0]/v1",
+            "https://[::ffff:0:169.254.169.254]/v1",
+            "https://[::]/v1",
+            "https://[0000::1]/v1",
+            "https://0.0.0.0/v1",
+            "https://127.0.0.2/v1",
+            "https://[fc00::1]/v1",
+            "https://[fd00::1]/v1",
+            "https://[fec0::1]/v1",
+            "https://[2001::1]/v1",
+            "https://[2002:a9fe:a9fe::1]/v1",
+        ):
+            with self.assertRaises(asr_mod.ASRError, msg=f"Should reject {bad_url}"):
+                asr_mod._normalize_openai_endpoint(bad_url)
+
+    def test_g2_s1_03_asr_transcribe_rejects_symlinked_model_dir_and_dotfiles(self) -> None:
+        self.assertFalse(asr_mod._is_safe_path_component(".hidden"))
+        self.assertFalse(mgr_mod._is_safe_path_component(".llama-server.key"))
+        with tempfile.TemporaryDirectory() as tmp:
+            models_dir = Path(tmp) / "models"
+            models_dir.mkdir()
+            real_target = models_dir / "real-target"
+            real_target.mkdir()
+            (real_target / "model.gguf").write_bytes(b"gguf")
+            (models_dir / "symlinked-model").symlink_to(real_target)
+            model_spec = {
+                "id": "symlinked-model",
+                "modelDir": "symlinked-model",
+                "files": [{"role": "model", "filename": "model.gguf"}],
+            }
+            with mock.patch.object(asr_mod, "MODELS_DIR", models_dir):
+                with self.assertRaises(asr_mod.ASRError):
+                    asr_mod._resolve_model_files(model_spec)
 
 
 if __name__ == "__main__":

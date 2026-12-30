@@ -43,7 +43,9 @@ enum TranscriptPlaybackSync {
     }
 
     static func loadSegments(from url: URL) -> [TranscriptTimedSegment]? {
-        guard FileManager.default.fileExists(atPath: url.path),
+        guard let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey]),
+              values.isSymbolicLink != true,
+              values.isRegularFile == true,
               let data = try? Data(contentsOf: url),
               let decoded = try? JSONDecoder().decode([TranscriptTimedSegment].self, from: data) else {
             return nil
@@ -96,7 +98,12 @@ enum TranscriptPlaybackSync {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         guard let data = try? encoder.encode(valid) else { return }
-        try? data.write(to: url, options: .atomic)
+        do {
+            try data.write(to: url, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        } catch {
+            // Best-effort sidecar persistence
+        }
     }
 
     static func buildCues(
@@ -258,13 +265,15 @@ enum TranscriptPlaybackSync {
             guard totalWeight > 0 else { continue }
 
             let span = cue.end - cue.start
+            var accWeight = 0.0
             var cursor = cue.start
             for (idx, range) in localRanges.enumerated() {
+                accWeight += weights[idx]
                 let nextEnd: TimeInterval
                 if idx == localRanges.count - 1 {
                     nextEnd = cue.end
                 } else {
-                    nextEnd = min(cue.end, cursor + span * (weights[idx] / totalWeight))
+                    nextEnd = min(cue.end, cue.start + span * (accWeight / totalWeight))
                 }
                 let safeEnd = min(cue.end, max(cursor, nextEnd))
                 if safeEnd > cursor {
@@ -550,8 +559,17 @@ enum TranscriptPlaybackSync {
             let windowLen = needleLen <= 40
                 ? min(remaining, max(400, needleLen * 16))
                 : remaining
-            let searchRange = NSRange(location: cursorUTF16, length: windowLen)
-            if let range = findTolerantRange(of: seg.text, in: nsText, haystackString: transcript, searchRange: searchRange) {
+            let rawRange = NSRange(location: cursorUTF16, length: windowLen)
+            let composedRange = nsText.rangeOfComposedCharacterSequences(for: rawRange)
+            let safeLength = min(nsText.length - cursorUTF16, max(windowLen, composedRange.location + composedRange.length - cursorUTF16))
+            let searchRange = NSRange(location: cursorUTF16, length: safeLength)
+            var foundRange = findTolerantRange(of: seg.text, in: nsText, haystackString: transcript, searchRange: searchRange)
+            if foundRange == nil && safeLength < remaining {
+                // Fall back to the full remaining text when unaligned/edited text exceeds the short local window.
+                let fullRemainingRange = NSRange(location: cursorUTF16, length: remaining)
+                foundRange = findTolerantRange(of: seg.text, in: nsText, haystackString: transcript, searchRange: fullRemainingRange)
+            }
+            if let range = foundRange {
                 matched.append(TranscriptCue(
                     start: seg.start,
                     end: seg.end,
@@ -917,13 +935,15 @@ enum TranscriptPlaybackSync {
         let totalSpan = end - start
         var cues: [TranscriptCue] = []
         cues.reserveCapacity(ranges.count)
+        var accWeight = 0.0
         var cursor = start
         for (idx, range) in ranges.enumerated() {
+            accWeight += weights[idx]
             let nextEnd: TimeInterval
             if idx == ranges.count - 1 {
                 nextEnd = end
             } else {
-                nextEnd = min(end, cursor + totalSpan * (weights[idx] / totalWeight))
+                nextEnd = min(end, start + totalSpan * (accWeight / totalWeight))
             }
             let cueEnd = max(cursor, nextEnd)
             if cueEnd > cursor {

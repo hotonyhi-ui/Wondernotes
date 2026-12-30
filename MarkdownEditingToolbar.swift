@@ -215,7 +215,7 @@ private final class ToolbarIconButton: NSButton {
         }
         let area = NSTrackingArea(
             rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
             owner: self,
             userInfo: nil
         )
@@ -534,9 +534,8 @@ final class MarkdownEditingToolbarView: NSView {
 
         // Only show a divider between visible groups so no dangling or doubled dividers appear.
         for (dividerIndex, divider) in groupDividers.enumerated() {
-            let hasLeft = visibility[0...dividerIndex].contains(true)
             let hasRight = visibility[(dividerIndex + 1)...].contains(true)
-            divider.isHidden = !(hasLeft && hasRight)
+            divider.isHidden = !(visibility[dividerIndex] && hasRight)
         }
 
         if currentState.highlightColor == nil {
@@ -803,6 +802,10 @@ final class MarkdownFloatingSelectionToolbar {
     init(actions: MarkdownEditingToolbarActions) {
         self.actions = actions
         setup()
+    }
+
+    deinit {
+        dismiss()
     }
 
     private func setup() {

@@ -17,7 +17,11 @@ TARGET = Path(__file__).resolve().parent / "manage-asr-servers"
 
 
 def main() -> int:
-    os.execv(str(TARGET), [str(TARGET), *sys.argv[1:]])
+    try:
+        os.execv(str(TARGET), [str(TARGET), *sys.argv[1:]])
+    except OSError as exc:
+        print(f"Failed to exec {TARGET}: {exc}", file=sys.stderr)
+        return 1
     return 0
 
 

@@ -261,7 +261,8 @@ private final class WhitePaperPreviewView: NSView {
         case .summary:
             raw = payload.cleanedSummaryMarkdown
         case .transcript:
-            if includeTimestamps, let first = payload.timedTranscriptSegments?.first {
+            if includeTimestamps,
+               let first = payload.timedTranscriptSegments?.first(where: { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
                 let body = payload.cleanedTranscriptText
                 if body.isEmpty {
                     return "[\(LectureDocumentExporter.formatDuration(first.start))] \(first.text)"

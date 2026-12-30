@@ -247,6 +247,7 @@ final class SummaryInspectorView: NSView {
         revealFinderButton.toolTip = L10n.tr("common.finder")
         setSavedPath(currentSavedPath)
         refreshActionChips()
+        updateActionRowLayout(force: true)
     }
 
     private func setup() {
@@ -379,7 +380,17 @@ final class SummaryInspectorView: NSView {
 
     private func updateActionRowLayout(force: Bool) {
         let width = bounds.width > 0 ? bounds.width : Self.preferredWidth
-        let compact = width < 320
+        let fivePrimary: [NSButton] = [
+            copyMarkdownButton,
+            openNoteButton,
+            exportPDFButton,
+            exportWordButton,
+            revealFinderButton,
+        ]
+        let requiredPrimaryWidth = fivePrimary.reduce(CGFloat(0)) { $0 + ceil($1.intrinsicContentSize.width) }
+            + actionsRow.spacing * CGFloat(max(0, fivePrimary.count - 1))
+        let availableWidth = max(0, width - 32)
+        let compact = width < 320 || requiredPrimaryWidth > availableWidth
         guard force || isCompactActionLayout != compact else { return }
         isCompactActionLayout = compact
 
@@ -391,7 +402,7 @@ final class SummaryInspectorView: NSView {
                 ? [exportWordButton, revealFinderButton, openObsidianButton]
                 : [exportWordButton, revealFinderButton]
         } else {
-            primaryButtons = [copyMarkdownButton, openNoteButton, exportPDFButton, exportWordButton, revealFinderButton]
+            primaryButtons = fivePrimary
             secondaryButtons = isObsidianInstalled ? [openObsidianButton] : []
         }
 
@@ -453,6 +464,7 @@ final class SummaryInspectorView: NSView {
         button.action = action
         button.heightAnchor.constraint(equalToConstant: 22).isActive = true
         button.setContentHuggingPriority(.required, for: .horizontal)
+        button.setContentCompressionResistancePriority(.required, for: .horizontal)
         refreshChipAppearance(button)
     }
 

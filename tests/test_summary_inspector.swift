@@ -53,6 +53,34 @@ struct SummaryInspectorTests {
         inspector.setSummaryMarkdownEmpty(false)
         expect(inspector.emptyLabel.isHidden, "filled summary hides the placeholder")
 
+        // Long localized action button titles at 320pt width must wrap instead of overflowing/clipping
+        let prevLang = L10n.languageCodeOverride
+        L10n.languageCodeOverride = "fr"
+        let widthPin = inspector.widthAnchor.constraint(equalToConstant: 320)
+        widthPin.isActive = true
+        inspector.refreshLocalization()
+        inspector.setNoteActionsEnabled(true, obsidianInstalled: true)
+        window.layoutIfNeeded()
+        inspector.layoutSubtreeIfNeeded()
+        let clippedButtons = [
+            inspector.copyMarkdownButton,
+            inspector.openNoteButton,
+            inspector.exportPDFButton,
+            inspector.exportWordButton,
+            inspector.revealFinderButton,
+            inspector.openObsidianButton,
+        ].filter { button in
+            guard !button.isHidden else { return false }
+            let rect = button.convert(button.bounds, to: inspector)
+            return rect.maxX > inspector.bounds.width - 15.5
+                || button.frame.width + 0.5 < button.intrinsicContentSize.width
+        }
+        expect(inspector.bounds.width <= 320.5 && clippedButtons.isEmpty,
+               "localized action chips wrap instead of clipping or widening 320pt inspector (width=\(inspector.bounds.width), clipped=\(clippedButtons.map(\.title)))")
+        widthPin.isActive = false
+        L10n.languageCodeOverride = prevLang
+        inspector.refreshLocalization()
+
         if failed > 0 {
             fputs("FAILED: \(failed) failed, \(passed) passed\n", stderr)
             exit(1)

@@ -8,6 +8,7 @@ enum L10n {
         var resourceSearchRoots: [URL] = []
         var languageCodeOverride: String?
         var bundleCache: [String: Bundle] = [:]
+        var cacheGeneration: UInt64 = 0
     }
 
     private static let storage = Storage()
@@ -21,6 +22,7 @@ enum L10n {
         set {
             storage.lock.lock()
             storage.resourceSearchRoots = newValue
+            storage.cacheGeneration &+= 1
             storage.bundleCache.removeAll()
             storage.lock.unlock()
         }
@@ -41,6 +43,7 @@ enum L10n {
 
     static func clearCache() {
         storage.lock.lock()
+        storage.cacheGeneration &+= 1
         storage.bundleCache.removeAll()
         storage.lock.unlock()
     }
@@ -99,13 +102,31 @@ enum L10n {
         return String(format: format, locale: Locale(identifier: languageCode), arguments: args)
     }
 
+    private static func isSafeLanguageCode(_ code: String) -> Bool {
+        guard !code.isEmpty,
+              code.trimmingCharacters(in: .whitespacesAndNewlines) == code,
+              code != ".",
+              code != "..",
+              !code.contains(".."),
+              !code.contains("/"),
+              !code.contains("\\"),
+              !code.contains("\0") else {
+            return false
+        }
+        return code.unicodeScalars.allSatisfy { !CharacterSet.controlCharacters.contains($0) }
+    }
+
     private static func exactBundle(forLanguageCode code: String) -> Bundle? {
+        guard isSafeLanguageCode(code) else {
+            return nil
+        }
         storage.lock.lock()
         if let cached = storage.bundleCache[code] {
             storage.lock.unlock()
             return cached
         }
         let searchRoots = storage.resourceSearchRoots
+        let startGeneration = storage.cacheGeneration
         storage.lock.unlock()
 
         let candidates = candidateLprojURLs(forLanguageCode: code, searchRoots: searchRoots)
@@ -117,7 +138,9 @@ enum L10n {
                 continue
             }
             storage.lock.lock()
-            storage.bundleCache[code] = loaded
+            if storage.cacheGeneration == startGeneration {
+                storage.bundleCache[code] = loaded
+            }
             storage.lock.unlock()
             return loaded
         }

@@ -637,7 +637,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private var paneMode: MainWindowLayout.PaneMode = MainWindowLayout.defaultPaneMode
     private var exportSheetController: LectureExportSheetController?
     private var setupGuideSheetController: SetupGuideSheetController?
-    private var transcriptDrawerView: TranscriptDrawerView!
+    var transcriptDrawerView: TranscriptDrawerView!
     private var drawerResizeHandle: DrawerResizeHandleView!
     private var drawerWidthConstraint: NSLayoutConstraint!
     private var canvasCollapsedWidthConstraint: NSLayoutConstraint!
@@ -654,7 +654,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private var currentSummaryWidth: CGFloat = SummaryInspectorView.preferredWidth
     private var isSummaryOpen = false
 
-    private var noteTitleField: NSTextField!
+    var noteTitleField: NSTextField!
     private var spacePopup: NSPopUpButton!
     private var languagePopup: NSPopUpButton!
     private var modelPopup: NSPopUpButton!
@@ -685,7 +685,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private var copyNotesResetWorkItem: DispatchWorkItem?
 
     private var notesScroll: NSScrollView!
-    private var notesView: ObsidianMarkdownNotesTextView!
+    var notesView: ObsidianMarkdownNotesTextView!
     private var notesPlaceholderLabel: NSTextField!
     private var summaryView: NSTextView!
     private var summaryEmptyLabel: NSTextField!
@@ -694,7 +694,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private var enginePopoverController: EngineSettingsPopoverController!
     private var enginePopover: NSPopover!
     private var settingsWindowController: SettingsWindowController?
-    private let settings = AppSettings.shared
+    let settings = AppSettings.shared
     private var languageChangeObserver: NSObjectProtocol?
     private var availableLanguageChoices: [SettingsLanguageChoice] = [
         SettingsLanguageChoice(title: "English", localeIdentifier: "en_US")
@@ -717,6 +717,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private var isSyncingNotes = false
     private var isSyncingTitle = false
     private var notesBelongToCompletedSession = false
+    private var autoPersistedDraftLectureID: String?
+    private var pendingReplacedDraftID: String?
 
     // Active recording session state (isolated when browsing past lectures mid-recording).
     private var activeRecordingID: String?
@@ -729,7 +731,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private var liveHasSavedNotes = false
     private var liveTranscriptText: String = L10n.tr("transcript.placeholder.idle")
 
-    private var lastSavedNotePath: String?
+    var lastSavedNotePath: String?
     private var lastSummaryMarkdown: String = ""
     private var lastTranscriptText: String = L10n.tr("transcript.placeholder.idle")
     private var currentStatusText: String = L10n.tr("status.ready")
@@ -751,8 +753,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private var displayElapsedSegmentStart: Date?
 
     private var recorder: Process?
-    private var recorderInput: Pipe?
-    private var recorderOutputPipe: Pipe?
+    var recorderInput: Pipe?
     private var recorderOutput = ""
     private var recorderLineBuffer = ""
     private let subprocessLock = NSLock()
@@ -765,7 +766,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     // Live transcript state (updated while recording).
     private let liveQueue = DispatchQueue(label: "com.tony.lecturenotes.live-transcript")
     private let liveLogQueue = DispatchQueue(label: "com.tony.lecturenotes.live-log")
-    private var liveTimer: Timer?
+    var liveTimer: Timer?
     private var liveSession = 0
     private var liveAudioPath: String?
     private var liveConsumedSeconds = 0.0
@@ -775,12 +776,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private var wordAlignmentTask: Task<Void, Never>?
     private var wordAlignmentGeneration: Int = 0
     private var liveBusy = false
-    private var liveRecording = false
+    var liveRecording = false
     private var liveShowing = false
-    private var liveAwaitingModel = false
+    var liveAwaitingModel = false
     private var liveStartedAt: Date?
     private var liveChunkSeconds = 6.0
-    private var livePCMPath: String?
+    var livePCMPath: String?
     private var liveUsesNativeStream = false
     private var liveStreamFellBack = false
     private var liveStreamDidStart = false
@@ -2127,7 +2128,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             let summaryText = libraryStore.readSummary(for: lecture)
             let path = resolveObsidianNotePath(for: lecture, summaryText: summaryText)
             setNoteActionButtonsEnabled(path != nil)
-        } else if let path = lastSavedNotePath, FileManager.default.fileExists(atPath: path) {
+        } else if let path = lastSavedNotePath,
+                  isPathInsideConfiguredNotesFolders(path) {
             setNoteActionButtonsEnabled(true)
         } else {
             setNoteActionButtonsEnabled(false)
@@ -2165,9 +2167,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         audioPlayerBar?.pause()
         copyResetWorkItem?.cancel()
         copyNotesResetWorkItem?.cancel()
+        notesSaveWorkItem?.cancel()
+        liveNotesSaveWorkItem?.cancel()
+        titleSaveWorkItem?.cancel()
+        elapsedTimer?.invalidate()
+        elapsedTimer = nil
+        liveTimer?.invalidate()
+        liveTimer = nil
         if let templatePopUpObserver {
             NotificationCenter.default.removeObserver(templatePopUpObserver)
             self.templatePopUpObserver = nil
+        }
+        if let languageChangeObserver {
+            NotificationCenter.default.removeObserver(languageChangeObserver)
+            self.languageChangeObserver = nil
         }
         globalHotKeys.unregisterAll()
         liveSpeechSession?.requestStop()
@@ -2178,12 +2191,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             recorder.interrupt()
             recorder.waitUntilExit()
         }
+        let runningHelpers: [Process] = subprocessLock.withLock {
+            Array(activeSubprocesses.values)
+        }
+        for helper in runningHelpers where helper.isRunning {
+            helper.terminate()
+        }
         removeLivePCMFile()
         serverPollTimer?.invalidate()
         serverPollTimer = nil
         if shouldStopServersOnQuit(), let serversScript = resolvedManageServersPath() {
             _ = run(serversScript, ["stop", "all"])
         }
+    }
+
+    static func isDraftPreservableForNewRecording(
+        selectedLectureID: String?,
+        autoPersistedDraftLectureID: String?,
+        notesBelongToCompletedSession: Bool
+    ) -> Bool {
+        if notesBelongToCompletedSession {
+            return false
+        }
+        return selectedLectureID == nil || selectedLectureID == autoPersistedDraftLectureID
     }
 
     @objc private func startRecording() {
@@ -2194,16 +2224,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             return
         }
         flushDisplayedEdits()
-        let wasViewingDraft = (selectedLectureID == nil)
+        let isPreservableDraft = Self.isDraftPreservableForNewRecording(
+            selectedLectureID: selectedLectureID,
+            autoPersistedDraftLectureID: autoPersistedDraftLectureID,
+            notesBelongToCompletedSession: notesBelongToCompletedSession
+        )
         let priorLectureSpaceID = currentDisplayedLecture()?.spaceID
-        let shouldClearDraft = !wasViewingDraft || notesBelongToCompletedSession
+        let shouldClearDraft = !isPreservableDraft
+        let preservedDraftID = isPreservableDraft ? autoPersistedDraftLectureID : nil
 
         if let editor = noteTitleField.currentEditor(), window.firstResponder === editor {
             window.makeFirstResponder(nil)
         }
         if shouldClearDraft {
-            let nextSpaceID = activeSpaceIDFromFilter() ?? (wasViewingDraft ? draftSpaceID : priorLectureSpaceID)
+            let nextSpaceID = activeSpaceIDFromFilter() ?? priorLectureSpaceID
             selectedLectureID = nil
+            autoPersistedDraftLectureID = nil
             lectureSelection = LectureSidebarSelection()
             draftSpaceID = nextSpaceID
             isSyncingTitle = true
@@ -2216,9 +2252,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             hideAudioPlayerBar()
             updateNotesCanvasChrome()
             refreshSpacePopup()
+        } else if preservedDraftID != nil {
+            draftSpaceID = currentDisplayedLecture()?.spaceID ?? draftSpaceID
+            selectedLectureID = nil
+            autoPersistedDraftLectureID = nil
         }
 
         // Capture isolated live recording state before starting the process.
+        pendingReplacedDraftID = preservedDraftID
         activeRecordingID = nil
         activeRecordingURL = nil
         userNavigatedAwayFromPendingRecording = false
@@ -2248,25 +2289,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         process.standardInput = input
         process.standardOutput = output
         process.standardError = output
-        output.fileHandleForReading.readabilityHandler = { [weak self] handle in
+        let outputGroup = DispatchGroup()
+        outputGroup.enter()
+        let lineReader = PipeLineReader(
+            onLine: { [weak self] line in
+                DispatchQueue.main.async {
+                    self?.handleRecorderOutputLine(line)
+                }
+            },
+            onEOF: {
+                outputGroup.leave()
+            }
+        )
+        output.fileHandleForReading.readabilityHandler = { handle in
             let data = handle.availableData
             if data.isEmpty {
                 handle.readabilityHandler = nil
-                return
-            }
-            guard let text = String(data: data, encoding: .utf8) else { return }
-            DispatchQueue.main.async {
-                self?.handleRecorderOutputChunk(text)
+                lineReader.finish()
+            } else {
+                lineReader.append(data)
             }
         }
         process.terminationHandler = { [weak self] proc in
-            DispatchQueue.main.async {
-                self?.recorderFinished(proc)
+            DispatchQueue.global(qos: .utility).async {
+                _ = outputGroup.wait(timeout: .now() + 2.0)
+                DispatchQueue.main.async {
+                    output.fileHandleForReading.readabilityHandler = nil
+                    try? output.fileHandleForReading.close()
+                    try? input.fileHandleForWriting.close()
+                    self?.recorderFinished(proc)
+                }
             }
         }
         do {
             try process.run()
         } catch {
+            output.fileHandleForReading.readabilityHandler = nil
+            lineReader.finish()
+            try? output.fileHandleForReading.close()
+            try? output.fileHandleForWriting.close()
+            try? input.fileHandleForReading.close()
+            try? input.fileHandleForWriting.close()
+            pendingReplacedDraftID = nil
             lastAudibleAudioAt = nil
             updateEnginePopoverState()
             setStatus("Could not start the recorder.")
@@ -2299,29 +2363,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         updateMenuBar()
     }
 
-    private func handleRecorderOutputChunk(_ chunk: String) {
-        recorderLineBuffer += chunk
-        var appendedVisibleLine = false
-        while let newlineIndex = recorderLineBuffer.firstIndex(of: "\n") {
-            var line = String(recorderLineBuffer[..<newlineIndex])
-            recorderLineBuffer.removeSubrange(...newlineIndex)
-            if line.hasSuffix("\r") { line.removeLast() }
-            if line.hasPrefix("AUDIO_LEVEL ") {
-                let rawString = line.dropFirst("AUDIO_LEVEL ".count).trimmingCharacters(in: .whitespaces)
-                if let level = Double(rawString) {
-                    updateAudioLevel(level)
-                }
-                continue
+    private func handleRecorderOutputLine(_ line: String) {
+        if line.hasPrefix("AUDIO_LEVEL ") {
+            let rawString = line.dropFirst("AUDIO_LEVEL ".count).trimmingCharacters(in: .whitespaces)
+            if let level = Double(rawString) {
+                updateAudioLevel(level)
             }
-            if line.hasPrefix("Live PCM: ") {
-                noteLivePCMLine(line)
-                continue
-            }
-            recorderOutput += line + "\n"
-            noteLiveAudioPath(from: line)
-            appendedVisibleLine = true
+            return
         }
-        if appendedVisibleLine && !liveShowing {
+        if line.hasPrefix("Live PCM: ") {
+            noteLivePCMLine(line)
+            return
+        }
+        recorderOutput += line + "\n"
+        noteLiveAudioPath(from: line)
+        if !liveShowing {
             setLiveTranscript(recorderOutput, isLive: recorder != nil)
         }
     }
@@ -2331,19 +2387,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         var tail = recorderLineBuffer
         recorderLineBuffer = ""
         if tail.hasSuffix("\r") { tail.removeLast() }
-        if tail.hasPrefix("AUDIO_LEVEL ") { return }
-        if tail.hasPrefix("Live PCM: ") {
-            noteLivePCMLine(tail)
-            return
-        }
-        recorderOutput += tail
-        if !tail.hasSuffix("\n") {
-            recorderOutput += "\n"
-        }
-        noteLiveAudioPath(from: tail)
+        handleRecorderOutputLine(tail)
     }
 
     private func updateAudioLevel(_ rawLevel: Double) {
+        guard rawLevel.isFinite, rawLevel >= 0 else { return }
         let displayLevel: CGFloat
         if rawLevel <= 0.0001 {
             displayLevel = 0
@@ -2393,9 +2441,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         updateMenuBar()
     }
 
-    private func sendRecorderCommand(_ command: String) {
+    private static let ignoreSigpipeOnce: Void = {
+        _ = Darwin.signal(SIGPIPE, SIG_IGN)
+    }()
+
+    func sendRecorderCommand(_ command: String) {
+        _ = Self.ignoreSigpipeOnce
         if let handle = recorderInput?.fileHandleForWriting {
-            handle.write(Data((command + "\n").utf8))
+            try? handle.write(contentsOf: Data((command + "\n").utf8))
         }
     }
 
@@ -2417,8 +2470,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         flushRecorderLineBuffer()
         setStatus("Stopping recording…")
         stopElapsedTimer()
+        _ = Self.ignoreSigpipeOnce
         if let handle = recorderInput?.fileHandleForWriting {
-            handle.write(Data("\n".utf8))
+            try? handle.write(contentsOf: Data("\n".utf8))
         }
         let stoppingProcess = recorder
         DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
@@ -2490,8 +2544,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                 recordingURL = savedURL
                 notesBelongToCompletedSession = true
                 updateAudioPlayerBar(for: record)
-                transcriptDrawerView.setTimedSegments(liveTimedSegments.isEmpty ? nil : liveTimedSegments)
-                transcriptDrawerView.clearPlaybackHighlight()
+                applyLiveSegmentsAfterRecording(liveTimedSegments)
                 let liveText = liveCaption.displayText.trimmingCharacters(in: .whitespacesAndNewlines)
                 let piecesText = livePieces.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
                 let alignText = liveText.isEmpty ? piecesText : liveText
@@ -2517,6 +2570,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             }
         } else {
             activeRecordingURL = nil
+            pendingReplacedDraftID = nil
+            cleanupFailedRecordingLiveState()
             if wasViewingLive {
                 recordingURL = nil
                 notesBelongToCompletedSession = true
@@ -2568,10 +2623,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         return false
     }
 
-    private func resolveObsidianNotePath(for lecture: LectureRecord?, summaryText: String) -> String? {
-        if let saved = lastSavedNotePath, !saved.isEmpty, isPathInsideConfiguredNotesFolders(saved) {
-            return saved
-        }
+    func applyLiveSegmentsAfterRecording(_ segments: [TranscriptTimedSegment]) {
+        transcriptDrawerView.clearPlaybackHighlight()
+        transcriptDrawerView.setTimedSegments(segments.isEmpty ? nil : segments)
+    }
+
+    func cleanupFailedRecordingLiveState() {
+        liveTimer?.invalidate()
+        liveTimer = nil
+        liveRecording = false
+        liveAwaitingModel = false
+        stopNativeLiveStream()
+        removeLivePCMFile()
+    }
+
+    func resolveObsidianNotePath(for lecture: LectureRecord?, summaryText: String) -> String? {
         if let stored = lecture?.obsidianNotePath, !stored.isEmpty, isPathInsideConfiguredNotesFolders(stored) {
             return stored
         }
@@ -2580,10 +2646,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
            isPathInsideConfiguredNotesFolders(extracted) {
             return extracted
         }
+        if lecture == nil,
+           let saved = lastSavedNotePath,
+           !saved.isEmpty,
+           isPathInsideConfiguredNotesFolders(saved) {
+            return saved
+        }
         return nil
     }
 
-    private func materializeObsidianNoteIfNeeded(for lecture: LectureRecord?, summaryText: String) -> String? {
+    func materializeObsidianNoteIfNeeded(for lecture: LectureRecord?, summaryText: String) -> String? {
         let cleanedSummary = MarkdownSummaryRenderer.extractSummary(from: summaryText).markdown
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let notesText = notesView.string.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2604,7 +2676,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         )
         var targetURL = vaultDir.appendingPathComponent("\(baseName).md")
         var suffix = 2
-        while fm.fileExists(atPath: targetURL.path) {
+        while fm.fileExists(atPath: targetURL.path)
+            || ((try? fm.attributesOfItem(atPath: targetURL.path)) != nil) {
             targetURL = vaultDir.appendingPathComponent("\(baseName) \(suffix).md")
             suffix += 1
         }
@@ -2619,6 +2692,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let body = parts.joined(separator: "\n\n") + "\n"
         do {
             try body.write(to: targetURL, atomically: true, encoding: .utf8)
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: targetURL.path)
         } catch {
             return nil
         }
@@ -2671,7 +2745,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     }
 
     @objc private func revealLastNoteInFinder() {
-        if let path = lastSavedNotePath, FileManager.default.fileExists(atPath: path) {
+        if let path = lastSavedNotePath, isPathInsideConfiguredNotesFolders(path) {
             _ = NoteQuickOpen.revealInFinder(path: path)
             return
         }
@@ -2684,7 +2758,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             }
             for candidate in [lecture.summaryFileName, lecture.notesFileName] {
                 if let url = libraryStore.url(forFileName: candidate),
-                   FileManager.default.fileExists(atPath: url.path) {
+                   NoteQuickOpen.isSafeNoteFile(at: url) {
                     NSWorkspace.shared.activateFileViewerSelecting([url])
                     return
                 }
@@ -2812,7 +2886,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     }
 
     private func lectureNoteExports() -> [NotesDestination.LectureNoteExport] {
-        let fm = FileManager.default
         return libraryStore.lectures.compactMap { lecture in
             var contents = ""
             if let summaryURL = libraryStore.url(forFileName: lecture.summaryFileName),
@@ -2824,7 +2897,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                let stored = lecture.obsidianNotePath,
                !stored.isEmpty,
                URL(fileURLWithPath: stored).deletingPathExtension().lastPathComponent == lecture.id,
-               fm.fileExists(atPath: stored),
+               NoteQuickOpen.isSafeNoteFile(at: URL(fileURLWithPath: stored)),
                let existing = try? String(contentsOfFile: stored, encoding: .utf8) {
                 contents = existing
             }
@@ -2848,15 +2921,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     }
 
     private func updateStoredNotePaths(in destination: URL) {
-        let fm = FileManager.default
         for lecture in libraryStore.lectures {
             let fileName = NotesDestination.exportFileName(
                 lectureID: lecture.id,
-                title: lecture.displayTitle,
+                title: LectureDocumentExporter.sanitizeFileName(lecture.displayTitle, fallback: lecture.id),
                 storedPath: lecture.obsidianNotePath
             )
             let target = destination.appendingPathComponent(fileName)
-            guard fm.fileExists(atPath: target.path) else { continue }
+            guard NoteQuickOpen.isSafeNoteFile(at: target) else { continue }
             if lecture.obsidianNotePath != target.path {
                 var updated = lecture
                 updated.obsidianNotePath = target.path
@@ -3010,6 +3082,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     }
 
     @objc private func makeNote() {
+        flushDisplayedEdits()
+        if let editor = noteTitleField.currentEditor(), window.firstResponder === editor {
+            window.makeFirstResponder(nil)
+        }
         let targetLectureID = selectedLectureID
         let targetLecture = targetLectureID.flatMap { libraryStore.lecture(id: $0) }
         let targetRecordingURL = targetLecture.flatMap { libraryStore.url(forFileName: $0.audioFileName) } ?? recordingURL
@@ -3027,10 +3103,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                 setStatus(skipStatus)
             }
             return
-        }
-        flushDisplayedEdits()
-        if let editor = noteTitleField.currentEditor(), window.firstResponder === editor {
-            window.makeFirstResponder(nil)
         }
         let noteTitle = noteTitleField.stringValue
         let localeId = selectedLocaleIdentifier()
@@ -3219,7 +3291,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                 environment: env
             )
             if transcribed.code != 0 {
-                return ("Transcription failed.", transcribed.output, nil, nil, nil)
+                return ("Transcription failed.", Self.redactSecret(transcribed.output, environment: env), nil, nil, nil)
             }
         }
 
@@ -3263,6 +3335,81 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         return ("Note saved.", "\(notePath)\n\n\(contents)", notePath, summary, transcript)
     }
 
+    static func redactSecret(_ text: String, environment: [String: String]?) -> String {
+        guard !text.isEmpty,
+              let secret = environment?["LECTURE_NOTES_ASR_API_KEY"],
+              !secret.isEmpty else {
+            return text
+        }
+        var output = text.replacingOccurrences(of: secret, with: "[redacted]")
+        if secret.count >= 4 {
+            let rfc3986Unreserved = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+            var seen = Set<String>([secret])
+            for allowed in [rfc3986Unreserved, CharacterSet.urlQueryAllowed, CharacterSet.alphanumerics] {
+                if let encoded = secret.addingPercentEncoding(withAllowedCharacters: allowed),
+                   encoded.count >= 4,
+                   seen.insert(encoded).inserted {
+                    output = output.replacingOccurrences(of: encoded, with: "[redacted]")
+                }
+            }
+        }
+        return output
+    }
+
+    final class PipeLineReader: @unchecked Sendable {
+        private let queue = DispatchQueue(label: "com.tony.lecturenotes.pipe-line-reader")
+        private var buffer = Data()
+        private var finished = false
+        private let onLine: (String) -> Void
+        private let onEOF: (() -> Void)?
+
+        init(onLine: @escaping (String) -> Void, onEOF: (() -> Void)? = nil) {
+            self.onLine = onLine
+            self.onEOF = onEOF
+        }
+
+        func append(_ data: Data) {
+            let lines: [String] = queue.sync {
+                guard !finished else { return [] }
+                buffer.append(data)
+                var extracted: [String] = []
+                while let newlineIndex = buffer.firstIndex(of: UInt8(ascii: "\n")) {
+                    let lineData = buffer.subdata(in: 0..<newlineIndex)
+                    buffer.removeSubrange(0...newlineIndex)
+                    var line = String(decoding: lineData, as: UTF8.self)
+                    if line.hasSuffix("\r") { line.removeLast() }
+                    extracted.append(line)
+                }
+                return extracted
+            }
+            for line in lines {
+                onLine(line)
+            }
+        }
+
+        func finish() {
+            let (remaining, shouldNotify): (String?, Bool) = queue.sync {
+                guard !finished else { return (nil, false) }
+                finished = true
+                let tail: String?
+                if !buffer.isEmpty {
+                    var line = String(decoding: buffer, as: UTF8.self)
+                    if line.hasSuffix("\r") { line.removeLast() }
+                    buffer.removeAll(keepingCapacity: false)
+                    tail = line
+                } else {
+                    tail = nil
+                }
+                return (tail, true)
+            }
+            guard shouldNotify else { return }
+            if let remaining, !remaining.isEmpty {
+                onLine(remaining)
+            }
+            onEOF?()
+        }
+    }
+
     private final class LineCollector: @unchecked Sendable {
         private let queue = DispatchQueue(label: "com.tony.lecturenotes.process-io")
         private var allData = Data()
@@ -3303,7 +3450,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                 } else {
                     tail = nil
                 }
-                return (tail, String(data: allData, encoding: .utf8) ?? "")
+                return (tail, String(decoding: allData, as: UTF8.self))
             }
             if let remaining, !remaining.isEmpty {
                 onLine(remaining)
@@ -3334,7 +3481,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         return clean
     }
 
-    private func run(
+    func run(
         _ launchPath: String,
         _ arguments: [String],
         environment: [String: String]? = nil,
@@ -3347,8 +3494,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = pipe
+        let procID = ObjectIdentifier(process)
 
         guard let onLine else {
+            subprocessLock.withLock { activeSubprocesses[procID] = process }
+            defer {
+                _ = subprocessLock.withLock { activeSubprocesses.removeValue(forKey: procID) }
+                try? pipe.fileHandleForReading.close()
+                try? pipe.fileHandleForWriting.close()
+            }
             do {
                 try process.run()
             } catch {
@@ -3356,7 +3510,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             }
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
             process.waitUntilExit()
-            let output = String(data: data, encoding: .utf8) ?? ""
+            let output = String(decoding: data, as: UTF8.self)
             return (process.terminationStatus, output)
         }
 
@@ -3372,14 +3526,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                 collector.append(data)
             }
         }
+        subprocessLock.withLock { activeSubprocesses[procID] = process }
+        defer {
+            _ = subprocessLock.withLock { activeSubprocesses.removeValue(forKey: procID) }
+            readHandle.readabilityHandler = nil
+            try? readHandle.close()
+            try? pipe.fileHandleForWriting.close()
+        }
         do {
             try process.run()
         } catch {
-            readHandle.readabilityHandler = nil
             return (1, error.localizedDescription)
         }
         process.waitUntilExit()
-        eofSemaphore.wait()
+        _ = eofSemaphore.wait(timeout: .now() + 2.0)
         let output = collector.finish()
         return (process.terminationStatus, output)
     }
@@ -4258,7 +4418,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                 localeHint: localeHint,
                 cacheURL: cacheURL
             )
-            await MainActor.run {
+            await MainActor.run { [weak self] in
                 guard let self,
                       self.wordAlignmentGeneration == generation,
                       !Task.isCancelled else {
@@ -4315,11 +4475,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
 
     private func spaceDotImage(color: NSColor, diameter: CGFloat = 8) -> NSImage {
         let size = NSSize(width: diameter, height: diameter)
-        let image = NSImage(size: size)
-        image.lockFocus()
-        color.setFill()
-        NSBezierPath(ovalIn: NSRect(origin: .zero, size: size)).fill()
-        image.unlockFocus()
+        let image = NSImage(size: size, flipped: false) { rect in
+            color.setFill()
+            NSBezierPath(ovalIn: rect).fill()
+            return true
+        }
         image.isTemplate = false
         return image
     }
@@ -4514,10 +4674,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private func clearDisplayedToDraft(keepFilterSpace: Bool) {
         audioPlayerBar?.pause()
         selectedLectureID = nil
+        autoPersistedDraftLectureID = nil
         lectureSelection = LectureSidebarSelection()
         draftSpaceID = keepFilterSpace ? activeSpaceIDFromFilter() : nil
         recordingURL = nil
         notesBelongToCompletedSession = false
+        lastSavedNotePath = nil
 
         isSyncingTitle = true
         noteTitleField.stringValue = ""
@@ -4625,7 +4787,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         }
         audioPlayerBar?.pause()
         selectedLectureID = lecture.id
+        if autoPersistedDraftLectureID != lecture.id {
+            autoPersistedDraftLectureID = nil
+        }
         notesBelongToCompletedSession = false
+        lastSavedNotePath = nil
 
         isSyncingTitle = true
         noteTitleField.stringValue = lecture.title
@@ -4663,8 +4829,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let hasValidAudio = audioURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
         if isLiveTarget {
             cancelWordAlignment()
-            transcriptDrawerView.setTimedSegments(nil)
-            transcriptDrawerView.clearPlaybackHighlight()
+            applyLiveSegmentsAfterRecording(liveTimedSegments)
             setTranscript(liveTranscriptText, isLive: liveRecording)
         } else {
             cancelWordAlignment()
@@ -5101,6 +5266,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         )
         libraryStore.upsertLecture(record)
         selectedLectureID = id
+        autoPersistedDraftLectureID = id
         lectureSelection.replace(primaryID: id, selectedIDs: [id], anchorID: id)
         updateSidebar()
         return id
@@ -5248,6 +5414,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         }
         do {
             try trimmed.write(to: url, atomically: true, encoding: .utf8)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
             hasSavedScratchpadNotes = true
             updateNotesSavedLabel()
             if let targetLectureID, var record = libraryStore.lecture(id: targetLectureID) {
@@ -5293,6 +5460,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         }
         do {
             try trimmed.write(to: url, atomically: true, encoding: .utf8)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
             liveHasSavedNotes = true
             floatingPill?.setNotesSaved(true)
             if let id = activeRecordingID, var record = libraryStore.lecture(id: id) {
@@ -5627,7 +5795,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                         self.updateSettingsWindowState()
                     },
                     onTestCloudProvider: { provider, pendingKey, baseURL, modelID, completion in
-                        let keyToTest = pendingKey.isEmpty ? (KeychainHelper.apiKey(for: provider) ?? "") : pendingKey
+                        let keyToTest = pendingKey.isEmpty ? (KeychainHelper.apiKey(for: provider, bypassCache: true) ?? "") : pendingKey
                         Task {
                             let result = await KeychainHelper.testConnection(
                                 provider: provider,
@@ -6164,6 +6332,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         if !liveNotesBuffer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             saveLiveNotesIfNeeded()
         }
+        if let supersededID = pendingReplacedDraftID {
+            pendingReplacedDraftID = nil
+            if supersededID != record.id {
+                try? libraryStore.trashLecture(id: supersededID)
+            }
+        }
         updateSidebar()
         refreshSpacePopup()
     }
@@ -6251,58 +6425,98 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let process = Process()
         process.executableURL = URL(fileURLWithPath: asrDispatcherPath)
         process.arguments = ["--stream-pcm", pcmPath, "--model", model.id, "--locale", liveStreamLocaleID]
-        process.environment = sanitizedChildEnvironment(overrides: cloudEnvironment(for: model))
+        let cloudEnv = cloudEnvironment(for: model)
+        process.environment = sanitizedChildEnvironment(overrides: cloudEnv)
         let input = Pipe()
         let output = Pipe()
         let errors = Pipe()
         process.standardInput = input
         process.standardOutput = output
         process.standardError = errors
-        errors.fileHandleForReading.readabilityHandler = { [weak self] handle in
+        let streamPipesGroup = DispatchGroup()
+        streamPipesGroup.enter()
+        streamPipesGroup.enter()
+        let stderrReader = PipeLineReader(
+            onLine: { [weak self] line in
+                let trimmed = Self.redactSecret(line.trimmingCharacters(in: .whitespacesAndNewlines), environment: cloudEnv)
+                guard !trimmed.isEmpty else { return }
+                DispatchQueue.main.async {
+                    self?.appendLiveLog("realtime stderr: \(trimmed.prefix(500))")
+                }
+            },
+            onEOF: {
+                streamPipesGroup.leave()
+            }
+        )
+        let stdoutReader = PipeLineReader(
+            onLine: { [weak self] line in
+                DispatchQueue.main.async {
+                    guard let self, session == self.liveSession else { return }
+                    let trimmed = line.trimmingCharacters(in: .whitespaces)
+                    guard !trimmed.isEmpty, trimmed.hasPrefix("{") else { return }
+                    self.handleRealtimeStreamLine(trimmed)
+                }
+            },
+            onEOF: {
+                streamPipesGroup.leave()
+            }
+        )
+        errors.fileHandleForReading.readabilityHandler = { handle in
             let data = handle.availableData
             if data.isEmpty {
                 handle.readabilityHandler = nil
-                return
-            }
-            guard let text = String(data: data, encoding: .utf8) else { return }
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return }
-            DispatchQueue.main.async {
-                self?.appendLiveLog("realtime stderr: \(trimmed.prefix(500))")
+                stderrReader.finish()
+            } else {
+                stderrReader.append(data)
             }
         }
-        output.fileHandleForReading.readabilityHandler = { [weak self] handle in
+        output.fileHandleForReading.readabilityHandler = { handle in
             let data = handle.availableData
             if data.isEmpty {
                 handle.readabilityHandler = nil
-                return
-            }
-            guard let text = String(data: data, encoding: .utf8) else { return }
-            DispatchQueue.main.async {
-                guard let self, session == self.liveSession else { return }
-                self.consumeRealtimeStreamText(text)
+                stdoutReader.finish()
+            } else {
+                stdoutReader.append(data)
             }
         }
         process.terminationHandler = { [weak self] proc in
-            DispatchQueue.main.async {
-                guard let self, session == self.liveSession else { return }
-                guard self.liveRealtimeProcess === proc else { return }
-                self.liveRealtimeProcess = nil
-                self.liveRealtimeInput = nil
-                if self.liveStreamFellBack { return }
-                let hasCaption = !self.liveCaption.segments.isEmpty || !self.liveCaption.partial.isEmpty
-                if !hasCaption && (proc.terminationStatus != 0 || self.liveRecording) {
-                    self.fallbackLiveStreamToChunks(reason: "realtime stream exited \(proc.terminationStatus)")
-                    return
-                }
-                if !self.liveRecording {
-                    self.completeNativeStreamFinish()
+            DispatchQueue.global(qos: .utility).async {
+                _ = streamPipesGroup.wait(timeout: .now() + 2.0)
+                DispatchQueue.main.async {
+                    errors.fileHandleForReading.readabilityHandler = nil
+                    output.fileHandleForReading.readabilityHandler = nil
+                    try? errors.fileHandleForReading.close()
+                    try? output.fileHandleForReading.close()
+                    try? input.fileHandleForWriting.close()
+                    guard let self, session == self.liveSession else { return }
+                    guard self.liveRealtimeProcess === proc else { return }
+                    self.liveRealtimeProcess = nil
+                    self.liveRealtimeInput = nil
+                    if self.liveStreamFellBack { return }
+                    let hasCaption = !self.liveCaption.segments.isEmpty || !self.liveCaption.partial.isEmpty
+                    if !hasCaption && (proc.terminationStatus != 0 || self.liveRecording) {
+                        self.fallbackLiveStreamToChunks(reason: "realtime stream exited \(proc.terminationStatus)")
+                        return
+                    }
+                    if !self.liveRecording {
+                        self.completeNativeStreamFinish()
+                    }
                 }
             }
         }
         do {
             try process.run()
         } catch {
+            errors.fileHandleForReading.readabilityHandler = nil
+            output.fileHandleForReading.readabilityHandler = nil
+            stderrReader.finish()
+            stdoutReader.finish()
+            try? errors.fileHandleForReading.close()
+            try? errors.fileHandleForWriting.close()
+            try? output.fileHandleForReading.close()
+            try? output.fileHandleForWriting.close()
+            try? input.fileHandleForReading.close()
+            try? input.fileHandleForWriting.close()
             fallbackLiveStreamToChunks(reason: error.localizedDescription)
             return
         }
@@ -6385,8 +6599,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let session = liveSession
         liveStreamFinishSession = session
         liveStreamFinishFooter = footer
-        liveStreamFinishUpdateDrawer = updateMainDrawer
+        liveStreamFinishUpdateDrawer = updateMainDrawer ? nil : false
         liveSpeechSession?.requestStop()
+        _ = Self.ignoreSigpipeOnce
         if let handle = liveRealtimeInput?.fileHandleForWriting {
             try? handle.write(contentsOf: Data("stop\n".utf8))
             try? handle.close()
@@ -6407,8 +6622,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         liveStreamFinishCompleted = true
         let footer = liveStreamFinishFooter
         let updateDrawer = liveStreamFinishUpdateDrawer
+        liveSpeechSession = nil
+        liveRealtimeProcess = nil
+        liveRealtimeInput = nil
         publishLiveCaption(footer: footer, updateMainDrawer: updateDrawer)
-        if updateDrawer == true,
+        let shouldAlign = Self.shouldUpdateDrawerForLiveStream(
+            explicitOverride: updateDrawer,
+            isViewingActiveRecording: isViewingActiveRecording,
+            isRecording: recorder != nil,
+            activeRecordingID: activeRecordingID,
+            selectedLectureID: selectedLectureID
+        )
+        if shouldAlign,
            let path = liveAudioPath,
            !path.isEmpty,
            let lectureID = activeRecordingID {
@@ -6519,9 +6744,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let start = liveConsumedSeconds
         let localeId = selectedLocaleIdentifier()
         let startedAt = liveStartedAt ?? Date()
+        let supportedSnapshot = appleSupportedLocales
         liveQueue.async { [weak self] in
             guard let self else { return }
-            let outcome = self.transcribeLiveChunks(path: path, from: start, final: final, localeId: localeId, startedAt: startedAt)
+            let outcome = self.transcribeLiveChunks(
+                path: path,
+                from: start,
+                final: final,
+                localeId: localeId,
+                startedAt: startedAt,
+                supportedLocales: supportedSnapshot
+            )
             DispatchQueue.main.async {
                 guard session == self.liveSession else { return }
                 self.liveBusy = false
@@ -6561,9 +6794,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     }
 
     /// Copies the in-progress recording, then transcribes each complete chunk not yet consumed.
-    private func transcribeLiveChunks(path: String, from start: Double, final: Bool, localeId: String, startedAt: Date) -> LiveOutcome? {
+    private func transcribeLiveChunks(
+        path: String,
+        from start: Double,
+        final: Bool,
+        localeId: String,
+        startedAt: Date,
+        supportedLocales: Set<String>
+    ) -> LiveOutcome? {
         let fm = FileManager.default
         guard fm.fileExists(atPath: path) else { return nil }
+        let chunkStep = liveChunkSeconds
+        guard chunkStep.isFinite, chunkStep > 0 else { return nil }
         let work = fm.temporaryDirectory.appendingPathComponent("lecture-live-\(UUID().uuidString)", isDirectory: true)
         do {
             try fm.createDirectory(at: work, withIntermediateDirectories: true)
@@ -6586,14 +6828,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let liveModel = ASRModelCatalog.shared.resolveEffectiveLiveModel(
             for: localeId,
             settings: settings,
-            appleSupportedLocales: appleSupportedLocales
+            appleSupportedLocales: supportedLocales
         )
         let liveEnv = cloudEnvironment(for: liveModel)
         while true {
             let available = duration - consumed
             let take: Double
-            if available >= liveChunkSeconds {
-                take = liveChunkSeconds
+            if available >= chunkStep {
+                take = chunkStep
             } else if final && available >= 0.8 {
                 take = available
             } else {
@@ -6612,12 +6854,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                 if result.code == 0, let saved = try? String(contentsOf: output, encoding: .utf8) {
                     text = saved.trimmingCharacters(in: .whitespacesAndNewlines)
                 } else if result.code != 0 {
-                    var detail = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
-                    for provider in CloudASRProvider.allCases {
-                        if let secret = KeychainHelper.apiKey(for: provider), !secret.isEmpty {
-                            detail = detail.replacingOccurrences(of: secret, with: "[redacted]")
-                        }
-                    }
+                    let detail = Self.redactSecret(result.output.trimmingCharacters(in: .whitespacesAndNewlines), environment: liveEnv)
                     appendLiveLog("chunk transcribe failed (\(result.code)): \(detail.prefix(500))")
                 }
                 if text == "(no speech recognized)" { text = "" }
@@ -6647,20 +6884,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         return Double(file.length) / rate
     }
 
-    private func exportSegment(_ source: URL, from start: Double, to end: Double, dest: URL) -> Bool {
-        let asset = AVURLAsset(url: source)
-        guard let export = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) else { return false }
-        export.outputURL = dest
-        export.outputFileType = .m4a
-        let scale: CMTimeScale = 600
-        export.timeRange = CMTimeRange(
-            start: CMTime(seconds: start, preferredTimescale: scale),
-            end: CMTime(seconds: end, preferredTimescale: scale)
-        )
+    private final class ExportResultBox: @unchecked Sendable {
+        var succeeded = false
+    }
+
+    func exportSegment(_ source: URL, from start: Double, to end: Double, dest: URL) -> Bool {
+        guard start.isFinite, end.isFinite, start >= 0, end > start else { return false }
         let semaphore = DispatchSemaphore(value: 0)
-        export.exportAsynchronously { semaphore.signal() }
+        let box = ExportResultBox()
+        Task.detached(priority: .userInitiated) {
+            defer { semaphore.signal() }
+            let asset = AVURLAsset(url: source)
+            guard let export = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) else { return }
+            let scale: CMTimeScale = 600
+            export.timeRange = CMTimeRange(
+                start: CMTime(seconds: start, preferredTimescale: scale),
+                end: CMTime(seconds: end, preferredTimescale: scale)
+            )
+            do {
+                try await export.export(to: dest, as: .m4a)
+                box.succeeded = true
+            } catch {
+                box.succeeded = false
+            }
+        }
         semaphore.wait()
-        return export.status == .completed
+        return box.succeeded
     }
 
     private func isViewingJustRecordedOrActive(audioPath: String) -> Bool {
@@ -6715,10 +6964,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         }
     }
 
+    static func shouldUpdateDrawerForLiveStream(
+        explicitOverride: Bool?,
+        isViewingActiveRecording: Bool,
+        isRecording: Bool,
+        activeRecordingID: String?,
+        selectedLectureID: String?
+    ) -> Bool {
+        if let explicitOverride {
+            return explicitOverride
+        }
+        if isViewingActiveRecording {
+            return true
+        }
+        return !isRecording && activeRecordingID != nil && activeRecordingID == selectedLectureID
+    }
+
     private func setLiveTranscript(_ text: String, isLive: Bool, updateMainDrawer: Bool? = nil) {
         liveTranscriptText = text
         floatingPill?.updateTranscript(text, isLive: isLive)
-        let shouldUpdateDrawer = updateMainDrawer ?? (isViewingActiveRecording || (recorder == nil && activeRecordingID == selectedLectureID))
+        let shouldUpdateDrawer = Self.shouldUpdateDrawerForLiveStream(
+            explicitOverride: updateMainDrawer,
+            isViewingActiveRecording: isViewingActiveRecording,
+            isRecording: recorder != nil,
+            activeRecordingID: activeRecordingID,
+            selectedLectureID: selectedLectureID
+        )
         if shouldUpdateDrawer {
             lastTranscriptText = text
             transcriptDrawerView?.updateTranscript(text, isLive: isLive)
@@ -6817,11 +7088,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                     environment: env
                 )
                 if transcribed.code != 0 {
+                    let detail = Self.redactSecret(transcribed.output.trimmingCharacters(in: .whitespacesAndNewlines), environment: env)
+                    self.appendLiveLog("retranscribe failed (\(transcribed.code)): \(detail.prefix(500))")
                     DispatchQueue.main.async {
                         self.busy = false
                         self.activePipelineLectureID = nil
                         self.setStatus("Transcription failed.")
                         self.updateMenuBar()
+                        self.refreshServerStatus()
                         self.updateTranscriptEngineHeader()
                     }
                     return
@@ -6875,9 +7149,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     }
 }
 
+#if !WONDERNOTES_TEST
 @main
 enum LectureNotesEntry {
     static func main() {
+        signal(SIGPIPE, SIG_IGN)
         HoverTooltipTiming.registerFasterTooltips()
         let app = LectureApplication.shared
         let delegate = AppDelegate()
@@ -6886,3 +7162,4 @@ enum LectureNotesEntry {
         app.run()
     }
 }
+#endif

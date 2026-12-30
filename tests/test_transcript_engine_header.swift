@@ -79,6 +79,56 @@ struct TranscriptEngineHeaderTests {
         drawer.confirmRetranscribeButton.performClick(nil)
         expect(confirmed, "confirming Retranscribe notifies the host")
 
+        // Retranscribe chooser at minWidth = 220pt across all 7 locales must not crush languagePopup to 0 or force width > 220pt
+        let prevLang = L10n.languageCodeOverride
+        defer {
+            L10n.languageCodeOverride = prevLang
+            drawer.refreshLocalization()
+        }
+        let minWidthWindow = NSWindow(
+            contentRect: NSRect(x: -4000, y: -4000, width: MainWindowLayout.minTranscriptWidth, height: 480),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let minDrawer = TranscriptDrawerView(frame: NSRect(x: 0, y: 0, width: MainWindowLayout.minTranscriptWidth, height: 480))
+        minDrawer.translatesAutoresizingMaskIntoConstraints = false
+        let minLangPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+        minLangPopup.addItem(withTitle: "English (United States)")
+        let minModelPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+        minModelPopup.addItem(withTitle: "Whisper Large v3 Turbo")
+        minDrawer.installEngineControls(languagePopup: minLangPopup, modelPopup: minModelPopup)
+        if let content = minWidthWindow.contentView {
+            content.addSubview(minDrawer)
+            NSLayoutConstraint.activate([
+                minDrawer.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+                minDrawer.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+                minDrawer.topAnchor.constraint(equalTo: content.topAnchor),
+                minDrawer.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+                content.widthAnchor.constraint(equalToConstant: MainWindowLayout.minTranscriptWidth),
+            ])
+        }
+        for locale in ["en", "es", "fr", "ja", "ko", "zh-Hans", "zh-Hant"] {
+            L10n.languageCodeOverride = locale
+            minDrawer.refreshLocalization()
+            minDrawer.setEngineHeader(state: .finished, languageName: "English", modelName: "Cohere 2.0")
+            minDrawer.retranscribeButton.performClick(nil)
+            minWidthWindow.layoutIfNeeded()
+            minDrawer.layoutSubtreeIfNeeded()
+            let fitWidth = minDrawer.fittingSize.width
+            expect(fitWidth <= MainWindowLayout.minTranscriptWidth + 0.5,
+                   "[\(locale)] retranscribe header fits minWidth 220pt (fittingSize.width=\(fitWidth))")
+            expect(minLangPopup.frame.width >= 48,
+                   "[\(locale)] languagePopup not crushed at 220pt (width=\(minLangPopup.frame.width))")
+            expect(minModelPopup.frame.width >= 48,
+                   "[\(locale)] modelPopup not crushed at 220pt (width=\(minModelPopup.frame.width))")
+            expect(!minDrawer.confirmRetranscribeButton.isHidden,
+                   "[\(locale)] confirmRetranscribeButton visible")
+            let confirmRect = minDrawer.confirmRetranscribeButton.convert(minDrawer.confirmRetranscribeButton.bounds, to: minDrawer)
+            expect(confirmRect.maxX <= minDrawer.bounds.width - 9.5,
+                   "[\(locale)] confirmRetranscribeButton stays inside 220pt drawer (maxX=\(confirmRect.maxX))")
+        }
+
         if failed > 0 {
             fputs("FAILED: \(failed) failed, \(passed) passed\n", stderr)
             exit(1)

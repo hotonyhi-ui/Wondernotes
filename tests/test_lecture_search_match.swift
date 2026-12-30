@@ -90,6 +90,20 @@ struct LectureSearchMatchTests {
         let ranges = LectureSearchMatch.ranges(of: "Leader Election", in: "leader election and Leader Election")
         expect(ranges.count == 2, "match ranges are case-insensitive")
 
+        let multiSpaceAttr = LectureSearchMatch.attributedSnippet(
+            "Notes  ·  leader election happens here",
+            query: "leader   election",
+            baseColor: .secondaryLabelColor,
+            font: .systemFont(ofSize: 12)
+        )
+        var foundHighlight = false
+        multiSpaceAttr.enumerateAttribute(.foregroundColor, in: NSRange(location: 0, length: multiSpaceAttr.length), options: []) { val, range, _ in
+            if let color = val as? NSColor, color == LectureSearchMatch.highlightForeground, range.length > 0 {
+                foundHighlight = true
+            }
+        }
+        expect(foundHighlight, "attributedSnippet highlights query even with extra internal whitespace")
+
         let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 320, height: 120))
         textView.string = notes + " " + summary
         let highlighted = LectureSearchMatch.highlight(query: "leader election", in: textView)

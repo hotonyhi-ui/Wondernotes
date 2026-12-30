@@ -49,6 +49,7 @@
       });
 
       tab.addEventListener("keydown", (event) => {
+        if (event.altKey || event.ctrlKey || event.metaKey) return;
         let targetIndex = null;
         if (event.key === "ArrowRight" || event.key === "ArrowDown") {
           targetIndex = (index + 1) % tabs.length;
@@ -224,6 +225,7 @@
     if (!panel || !item) return;
 
     let animTimeout = null;
+    let animFrame = null;
 
     trigger.addEventListener("click", () => {
       const isExpanded = trigger.getAttribute("aria-expanded") === "true";
@@ -232,6 +234,10 @@
       if (animTimeout) {
         window.clearTimeout(animTimeout);
         animTimeout = null;
+      }
+      if (animFrame) {
+        window.cancelAnimationFrame(animFrame);
+        animFrame = null;
       }
 
       trigger.setAttribute("aria-expanded", String(nextExpanded));
@@ -248,22 +254,27 @@
         panel.hidden = false;
         panel.style.height = "0px";
         panel.style.opacity = "0";
+        void panel.offsetHeight;
         const targetHeight = panel.scrollHeight;
-        window.requestAnimationFrame(() => {
+        animFrame = window.requestAnimationFrame(() => {
+          animFrame = null;
           panel.style.height = targetHeight + "px";
           panel.style.opacity = "1";
         });
         animTimeout = window.setTimeout(() => {
+          animTimeout = null;
           panel.style.height = "";
           panel.style.opacity = "";
         }, 260);
       } else {
-        panel.style.height = panel.scrollHeight + "px";
+        const currentHeight = panel.getBoundingClientRect().height || panel.scrollHeight;
+        panel.style.height = currentHeight + "px";
         panel.style.opacity = "1";
         void panel.offsetHeight;
         panel.style.height = "0px";
         panel.style.opacity = "0";
         animTimeout = window.setTimeout(() => {
+          animTimeout = null;
           panel.hidden = true;
           panel.style.height = "";
           panel.style.opacity = "";

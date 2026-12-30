@@ -73,11 +73,15 @@ struct ASRModelSpec: Codable, Equatable, Identifiable {
     }
 
     func supports(languageID: String) -> Bool {
+        supports(languageID: languageID, in: .shared)
+    }
+
+    func supports(languageID: String, in catalog: ASRModelCatalog) -> Bool {
         if supportedLanguages.contains("*") {
             return true
         }
-        let normalizedInput = ASRModelCatalog.shared.normalizedLanguageID(languageID)
-        let canonicalSet = Set(supportedLanguages.map { ASRModelCatalog.shared.normalizedLanguageID($0) })
+        let normalizedInput = catalog.normalizedLanguageID(languageID)
+        let canonicalSet = Set(supportedLanguages.map { catalog.normalizedLanguageID($0) })
         if canonicalSet.contains(normalizedInput) {
             return true
         }
@@ -267,8 +271,7 @@ final class ASRModelCatalog {
     static func isSafeSinglePathComponent(_ raw: String) -> Bool {
         guard !raw.isEmpty,
               raw.trimmingCharacters(in: .whitespacesAndNewlines) == raw,
-              raw != ".",
-              raw != "..",
+              !raw.hasPrefix("."),
               !raw.contains("/"),
               !raw.contains("\\"),
               !raw.contains("\0") else {
@@ -301,7 +304,7 @@ final class ASRModelCatalog {
 
     static func isValidCustomModelSpec(_ spec: ASRModelSpec) -> Bool {
         let trimmedID = spec.id.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedID.isEmpty else { return false }
+        guard isSafeSinglePathComponent(trimmedID), trimmedID == spec.id else { return false }
         if let dir = spec.modelDir, !isSafeSinglePathComponent(dir) {
             return false
         }
@@ -326,7 +329,7 @@ final class ASRModelCatalog {
 
     func addCustomModel(_ spec: ASRModelSpec) throws {
         let trimmedID = spec.id.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedID.isEmpty else {
+        guard Self.isSafeSinglePathComponent(trimmedID) else {
             throw CustomASRModelError.invalidID
         }
         guard !builtInModelIDs.contains(trimmedID) else {
@@ -334,17 +337,6 @@ final class ASRModelCatalog {
         }
         if let dir = spec.modelDir, !Self.isSafeSinglePathComponent(dir) {
             throw CustomASRModelError.invalidModelDir
-        }
-        if let port = spec.port {
-            guard (1024...65535).contains(port) else {
-                throw CustomASRModelError.invalidPort(port)
-            }
-            stateLock.lock()
-            let portConflict = _models.contains { $0.id != trimmedID && $0.port == port }
-            stateLock.unlock()
-            if portConflict {
-                throw CustomASRModelError.duplicatePort(port)
-            }
         }
         for file in spec.files {
             guard Self.isSafeSinglePathComponent(file.filename) else {
@@ -359,32 +351,61 @@ final class ASRModelCatalog {
             }
         }
 
+        let normalizedSpec = ASRModelSpec(
+            id: trimmedID,
+            name: spec.name,
+            shortName: spec.shortName,
+            kind: spec.kind,
+            runtime: spec.runtime,
+            provider: spec.provider,
+            apiModel: spec.apiModel,
+            serverKey: spec.serverKey,
+            port: spec.port,
+            modelDir: spec.modelDir,
+            promptStyle: spec.promptStyle,
+            chunkSeconds: spec.chunkSeconds,
+            files: spec.files,
+            supportedLanguages: spec.supportedLanguages,
+            fastLiveEligible: spec.fastLiveEligible,
+            diskSizeBytes: spec.diskSizeBytes,
+            downloadable: spec.downloadable,
+            summary: spec.summary
+        )
+
         stateLock.lock()
-        var nextCustom = _customModels.filter { $0.id != trimmedID }
-        nextCustom.append(spec)
+        defer { stateLock.unlock() }
+
+        if let port = normalizedSpec.port {
+            guard (1024...65535).contains(port) else {
+                throw CustomASRModelError.invalidPort(port)
+            }
+            let portConflict = _models.contains { $0.id != trimmedID && $0.port == port }
+            if portConflict {
+                throw CustomASRModelError.duplicatePort(port)
+            }
+        }
+
+        var nextCustom = _customModels.filter { $0.id.trimmingCharacters(in: .whitespacesAndNewlines) != trimmedID }
+        nextCustom.append(normalizedSpec)
+        try persistCustomModels(nextCustom)
         let merged = Self.mergeModels(builtIn: builtInModels, custom: nextCustom)
         _customModels = nextCustom
         _models = merged.models
         _modelsByID = merged.byID
-        stateLock.unlock()
-
-        try persistCustomModels(nextCustom)
     }
 
     func removeCustomModel(id: String) throws {
         stateLock.lock()
+        defer { stateLock.unlock() }
+
         let nextCustom = _customModels.filter { $0.id != id }
         let changed = nextCustom.count != _customModels.count
         if changed {
+            try persistCustomModels(nextCustom)
             let merged = Self.mergeModels(builtIn: builtInModels, custom: nextCustom)
             _customModels = nextCustom
             _models = merged.models
             _modelsByID = merged.byID
-        }
-        stateLock.unlock()
-
-        if changed {
-            try persistCustomModels(nextCustom)
         }
     }
 
@@ -417,6 +438,10 @@ final class ASRModelCatalog {
     }
 
     private static func loadCustomModels(from url: URL) -> [ASRModelSpec] {
+        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+        if (attrs?[.type] as? FileAttributeType) == .typeSymbolicLink {
+            return []
+        }
         guard let data = try? Data(contentsOf: url),
               let doc = try? JSONDecoder().decode(CustomASRModelsDocument.self, from: data) else {
             return []
@@ -456,6 +481,9 @@ final class ASRModelCatalog {
             return nil
         }
         let fm = FileManager.default
+        if (try? fm.attributesOfItem(atPath: candidate.path)[.type] as? FileAttributeType) == .typeSymbolicLink {
+            return nil
+        }
         if fm.fileExists(atPath: candidate.path) {
             if let values = try? candidate.resourceValues(forKeys: [.isSymbolicLinkKey]),
                values.isSymbolicLink == true {
@@ -535,7 +563,7 @@ final class ASRModelCatalog {
     ) -> [ASRModelSpec] {
         let normalized = normalizedLanguageID(languageID)
         return models.filter { model in
-            guard model.supports(languageID: normalized) else { return false }
+            guard model.supports(languageID: normalized, in: self) else { return false }
             if model.runtime == "apple_speech" && !appleSupportedLocales.isEmpty {
                 return isAppleSpeechAvailable(
                     for: normalized,
@@ -564,7 +592,7 @@ final class ASRModelCatalog {
 
         if let chosenID = settings.selectedModelID(for: normalized),
            let chosen = model(id: chosenID),
-           chosen.supports(languageID: normalized),
+           chosen.supports(languageID: normalized, in: self),
            isModelInstalled(
                chosen,
                appleSupportedLocales: appleSupportedLocales,
@@ -576,7 +604,7 @@ final class ASRModelCatalog {
 
         if let lang = language(id: normalized),
            let defaultModel = model(id: lang.defaultModelId),
-           defaultModel.supports(languageID: normalized),
+           defaultModel.supports(languageID: normalized, in: self),
            isModelInstalled(
                defaultModel,
                appleSupportedLocales: appleSupportedLocales,
@@ -596,7 +624,7 @@ final class ASRModelCatalog {
         ]
         for fallbackID in preferredFallbacks {
             if let fallback = model(id: fallbackID),
-               fallback.supports(languageID: normalized),
+               fallback.supports(languageID: normalized, in: self),
                isModelInstalled(
                    fallback,
                    appleSupportedLocales: appleSupportedLocales,
@@ -609,7 +637,7 @@ final class ASRModelCatalog {
 
         if let anyInstalled = models.first(where: {
             $0.isLocal &&
-            $0.supports(languageID: normalized) &&
+            $0.supports(languageID: normalized, in: self) &&
             isModelInstalled(
                 $0,
                 appleSupportedLocales: appleSupportedLocales,
@@ -658,7 +686,7 @@ final class ASRModelCatalog {
         if !overrideID.isEmpty && overrideID != "auto" {
             if let overrideModel = model(id: overrideID),
                overrideModel.isLocal,
-               overrideModel.supports(languageID: normalized),
+               overrideModel.supports(languageID: normalized, in: self),
                isModelInstalled(
                    overrideModel,
                    appleSupportedLocales: appleSupportedLocales,
@@ -673,7 +701,7 @@ final class ASRModelCatalog {
         for candidateID in preferenceOrder {
             if let candidate = model(id: candidateID),
                candidate.isLocal,
-               candidate.supports(languageID: normalized),
+               candidate.supports(languageID: normalized, in: self),
                isModelInstalled(
                    candidate,
                    appleSupportedLocales: appleSupportedLocales,
@@ -685,7 +713,7 @@ final class ASRModelCatalog {
         }
 
         if let otherFast = fastLocalLiveModels().first(where: {
-            $0.supports(languageID: normalized) &&
+            $0.supports(languageID: normalized, in: self) &&
             isModelInstalled(
                 $0,
                 appleSupportedLocales: appleSupportedLocales,

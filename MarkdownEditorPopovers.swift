@@ -795,6 +795,7 @@ final class MarkdownSlashCommandPopover {
 
     deinit {
         PopoverPlacementHelper.detach(panel: panel, previousParent: &attachedParentWindow)
+        panel.orderOut(nil)
     }
 
     func show(
@@ -930,6 +931,7 @@ final class MarkdownWikilinkPopover {
 
     deinit {
         PopoverPlacementHelper.detach(panel: panel, previousParent: &attachedParentWindow)
+        panel.orderOut(nil)
     }
 
     func show(

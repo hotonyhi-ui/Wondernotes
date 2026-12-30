@@ -88,8 +88,14 @@ struct SummarizeTranscript {
         guard let path else {
             return defaultTemplateStructure
         }
-        guard FileManager.default.fileExists(atPath: path),
-              let raw = try? String(contentsOfFile: path, encoding: .utf8) else {
+        let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+        let maxTemplateBytes: Int = 2 * 1024 * 1024
+        if let size = (try? resolved.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size > maxTemplateBytes {
+            fputs("Warning: template file \(path) exceeds 2 MB; using default template.\n", stderr)
+            return defaultTemplateStructure
+        }
+        guard FileManager.default.fileExists(atPath: resolved.path),
+              let raw = try? String(contentsOf: resolved, encoding: .utf8) else {
             fputs("Warning: could not read template file \(path); using default template.\n", stderr)
             return defaultTemplateStructure
         }
@@ -121,8 +127,14 @@ struct SummarizeTranscript {
         guard let path else {
             return nil
         }
-        guard FileManager.default.fileExists(atPath: path),
-              let raw = try? String(contentsOfFile: path, encoding: .utf8) else {
+        let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+        let maxNotesBytes: Int = 5 * 1024 * 1024
+        if let size = (try? resolved.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size > maxNotesBytes {
+            fputs("Warning: notes file \(path) exceeds 5 MB; ignoring user notes.\n", stderr)
+            return nil
+        }
+        guard FileManager.default.fileExists(atPath: resolved.path),
+              let raw = try? String(contentsOf: resolved, encoding: .utf8) else {
             fputs("Warning: could not read notes file \(path); ignoring user notes.\n", stderr)
             return nil
         }
@@ -140,7 +152,8 @@ struct SummarizeTranscript {
         let userNotes = loadUserNotes(from: options.notesPath)
 
         do {
-            let attrs = try FileManager.default.attributesOfItem(atPath: options.inputURL.path)
+            let resolvedInput = options.inputURL.resolvingSymlinksInPath()
+            let attrs = try FileManager.default.attributesOfItem(atPath: resolvedInput.path)
             let maxInputBytes: Int64 = 20 * 1024 * 1024
             if let size = (attrs[.size] as? NSNumber)?.int64Value, size > maxInputBytes {
                 throw NSError(
@@ -149,7 +162,7 @@ struct SummarizeTranscript {
                     userInfo: [NSLocalizedDescriptionKey: "Transcript exceeds maximum allowed size (20 MB)."]
                 )
             }
-            let transcript = normalizeNewlines(try String(contentsOf: options.inputURL, encoding: .utf8))
+            let transcript = normalizeNewlines(try String(contentsOf: resolvedInput, encoding: .utf8))
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard !transcript.isEmpty else {
                 throw NSError(

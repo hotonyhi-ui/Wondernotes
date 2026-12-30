@@ -55,16 +55,72 @@ struct SecurityHardeningTests {
         // 2. KeychainHelper.validateCustomOpenAIBaseURL
         expect(KeychainHelper.validateCustomOpenAIBaseURL("https://api.example.com/v1") != nil, "accepts https remote URL")
         expect(KeychainHelper.validateCustomOpenAIBaseURL("http://127.0.0.1:8080/v1") != nil, "accepts http loopback URL")
+        expect(KeychainHelper.validateCustomOpenAIBaseURL("http://localhost:8080/v1") != nil, "accepts http localhost URL")
+        expect(KeychainHelper.validateCustomOpenAIBaseURL("http://[::1]:8080/v1") != nil, "accepts http IPv6 loopback URL")
         expect(KeychainHelper.validateCustomOpenAIBaseURL("http://api.example.com/v1") == nil, "rejects non-loopback http URL")
         expect(KeychainHelper.validateCustomOpenAIBaseURL("https://user:pass@api.example.com/v1") == nil, "rejects embedded credentials")
         expect(KeychainHelper.validateCustomOpenAIBaseURL("https://api.example.com/v1?key=1") == nil, "rejects query string")
         expect(KeychainHelper.validateCustomOpenAIBaseURL("file:///etc/passwd") == nil, "rejects file:// URL")
         expect(KeychainHelper.validateCustomOpenAIBaseURL("http://169.254.169.254") == nil, "rejects metadata IP")
+        expect(KeychainHelper.validateCustomOpenAIBaseURL("https://[::ffff:169.254.169.254]/v1") == nil, "rejects IPv6-mapped metadata IP")
+        expect(KeychainHelper.validateCustomOpenAIBaseURL("https://[::ffff:a9fe:a9fe]/v1") == nil, "rejects hex IPv6-mapped metadata IP")
+        expect(KeychainHelper.validateCustomOpenAIBaseURL("https://[0:0:0:0:0:ffff:a9fe:a9fe]/v1") == nil, "rejects expanded IPv4-mapped metadata IP")
+        expect(KeychainHelper.validateCustomOpenAIBaseURL("https://[::ffff:127.0.0.1]/v1") == nil, "rejects IPv4-mapped loopback IPv6")
+        expect(KeychainHelper.validateCustomOpenAIBaseURL("https://[fe81::1]/v1") == nil, "rejects fe81:: link-local IPv6")
+        expect(KeychainHelper.validateCustomOpenAIBaseURL("https://[febf::1]/v1") == nil, "rejects febf:: link-local IPv6")
+        expect(KeychainHelper.validateCustomOpenAIBaseURL("https://[fc00::1]/v1") == nil, "rejects fc00:: ULA IPv6")
+        expect(KeychainHelper.validateCustomOpenAIBaseURL("https://[fd12:3456::1]/v1") == nil, "rejects fd00:: ULA IPv6")
+        expect(KeychainHelper.validateCustomOpenAIBaseURL("https://[::]/v1") == nil, "rejects unspecified IPv6 [::]")
+        expect(KeychainHelper.validateCustomOpenAIBaseURL("https://[0000::1]/v1") == nil, "rejects non-canonical [0000::1]")
+        expect(KeychainHelper.validateCustomOpenAIBaseURL("https://localhost./v1") == nil, "rejects trailing-dot localhost.")
+        expect(KeychainHelper.validateCustomOpenAIBaseURL("http://localhost./v1") == nil, "rejects http trailing-dot localhost.")
+        expect(KeychainHelper.validateCustomOpenAIBaseURL("https://0xa9fea9fe/v1") == nil, "rejects hex IPv4 metadata")
+        expect(KeychainHelper.validateCustomOpenAIBaseURL("https://2852039166/v1") == nil, "rejects decimal IPv4 metadata")
+        expect(KeychainHelper.validateCustomOpenAIBaseURL("https://0177.0.0.1/v1") == nil, "rejects octal IPv4 loopback")
+        expect(KeychainHelper.validateCustomOpenAIBaseURL("https://0.0.0.0/v1") == nil, "rejects unspecified 0.0.0.0")
+        expect(KeychainHelper.validateCustomOpenAIBaseURL("https://127.0.0.2/v1") == nil, "rejects non-canonical 127.0.0.2")
+        expect(KeychainHelper.validateCustomOpenAIBaseURL("https://metadata.google.internal/v1") == nil, "rejects metadata.google.internal")
+        expect(KeychainHelper.validateCustomOpenAIBaseURL("https://metadata/v1") == nil, "rejects metadata hostname")
+        expect(KeychainHelper.validateCustomOpenAIBaseURL("https://api.example.com:99999/v1") == nil, "rejects out-of-range port")
+
+        // 2b. AppSettings.customOpenAIBaseURL enforces the same URL policy
+        let secSuite = "lecturenotes.sec.\(UUID().uuidString)"
+        let secDefaults = UserDefaults(suiteName: secSuite)!
+        secDefaults.removePersistentDomain(forName: secSuite)
+        defer { secDefaults.removePersistentDomain(forName: secSuite) }
+        let secSettings = AppSettings(defaults: secDefaults)
+        secSettings.customOpenAIBaseURL = "file:///etc/passwd"
+        expect(secSettings.customOpenAIBaseURL.isEmpty, "AppSettings rejects file:// base URL")
+        secSettings.customOpenAIBaseURL = "http://remote.example.com/v1"
+        expect(secSettings.customOpenAIBaseURL.isEmpty, "AppSettings rejects non-loopback http:// base URL")
+        secDefaults.set("http://169.254.169.254/latest", forKey: "customOpenAIBaseURL")
+        expect(secSettings.customOpenAIBaseURL.isEmpty, "AppSettings getter filters unsafe stored base URL")
 
         // 3. NotesDestination dotfile edge case & LectureDocumentExporter containment
         let dotName = NotesDestination.exportFileName(lectureID: "id1", title: ". .hidden", storedPath: nil)
         expect(!dotName.hasPrefix("."), "exportFileName never starts with dot: got \(dotName)")
         expect(dotName == "hidden.md", "exportFileName normalizes '. .hidden' to hidden.md: got \(dotName)")
+        expect(
+            NotesDestination.exportFileName(lectureID: "lecture-2026-12-18_15-48-46.md", title: "T", storedPath: nil) == "lecture-2026-12-18_15-48-46.md",
+            "exportFileName does not double .md suffix on stamp IDs"
+        )
+
+        // 3b. NotesDestination.copyMarkdownNotes skips symlinks & writeLectureNotes rejects dotfiles
+        let copySrc = tmpRoot.appendingPathComponent("copy-src", isDirectory: true)
+        let copyDst = tmpRoot.appendingPathComponent("copy-dst", isDirectory: true)
+        try fm.createDirectory(at: copySrc, withIntermediateDirectories: true)
+        let copySecret = tmpRoot.appendingPathComponent("outside-note.md")
+        try Data("# Secret".utf8).write(to: copySecret)
+        try fm.createSymbolicLink(at: copySrc.appendingPathComponent("leak.md"), withDestinationURL: copySecret)
+        try Data("# Safe".utf8).write(to: copySrc.appendingPathComponent("safe.md"))
+        let copiedCount = NotesDestination.copyMarkdownNotes(from: copySrc, to: copyDst)
+        expect(copiedCount == 1, "copyMarkdownNotes copies only regular files (got \(copiedCount))")
+        expect(!fm.fileExists(atPath: copyDst.appendingPathComponent("leak.md").path), "copyMarkdownNotes skips symlinked .md files")
+        let dotWritten = NotesDestination.writeLectureNotes(
+            [NotesDestination.LectureNoteExport(fileName: ".hidden.md", contents: "# Secret")],
+            to: copyDst
+        )
+        expect(dotWritten == 0, "writeLectureNotes refuses dotfile names")
 
         let exportDir = tmpRoot.appendingPathComponent("exports", isDirectory: true)
         try fm.createDirectory(at: exportDir, withIntermediateDirectories: true)
@@ -120,8 +176,33 @@ struct SecurityHardeningTests {
         let siblingFile = recDir.appendingPathComponent("lecture-2026-01-02_00-00-00.m4a")
         try Data("AUDIO".utf8).write(to: siblingFile)
         let store = LectureLibraryStore(recordingsDirectory: recDir)
+        store.loadAndReconcile()
         expect(!store.lectures.contains { $0.transcriptFileName == symlinkInRec.lastPathComponent },
                "library store ignores symlinked transcript on scan")
+
+        // 5b. RecordingsStorageHelper ignores symlinks in recordings/
+        let helperStats = RecordingsStorageHelper.stats(in: recDir)
+        expect(helperStats.fileCount == 1, "RecordingsStorageHelper.stats ignores symlinks (got \(helperStats.fileCount))")
+        let recycled = RecordingsStorageHelper.filesToRecycle(
+            in: recDir,
+            policy: .olderThan7Days,
+            activeRecordingURL: nil,
+            now: Date().addingTimeInterval(30 * 86400)
+        )
+        expect(!recycled.contains { $0.lastPathComponent == symlinkInRec.lastPathComponent },
+               "RecordingsStorageHelper.filesToRecycle ignores symlinks")
+
+        // 5c. LectureLibraryStore prunes symlink file pointers from persisted library.json on loadAndReconcile
+        let symlinkNotes = recDir.appendingPathComponent("lecture-2026-01-02_00-00-00.notes.txt")
+        try fm.createSymbolicLink(at: symlinkNotes, withDestinationURL: outsideSecret)
+        if var rec2 = store.lecture(id: "lecture-2026-01-02_00-00-00") {
+            rec2.notesFileName = symlinkNotes.lastPathComponent
+            store.upsertLecture(rec2)
+        }
+        let reloadedStore = LectureLibraryStore(recordingsDirectory: recDir)
+        reloadedStore.loadAndReconcile()
+        expect(reloadedStore.lecture(id: "lecture-2026-01-02_00-00-00")?.notesFileName == nil,
+               "loadAndReconcile prunes symlinked notesFileName pointer from library.json")
 
         // Add record pointing summaryFileName to library.json and audioFileName to a symlink pointing at siblingFile
         let symlinkAudio = recDir.appendingPathComponent("lecture-2026-01-03_00-00-00.m4a")

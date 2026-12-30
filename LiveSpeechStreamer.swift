@@ -15,6 +15,9 @@ final class AppleLiveSpeechSession {
         localeIdentifier: String,
         onEvent: @escaping (LiveCaptionStreamEvent) -> Void
     ) {
+        lock.lock()
+        stopRequested = false
+        lock.unlock()
         task = Task {
             do {
                 try await self.run(pcmURL: pcmURL, localeIdentifier: localeIdentifier, onEvent: onEvent)
@@ -76,43 +79,50 @@ final class AppleLiveSpeechSession {
         try await analyzer.prepareToAnalyze(in: analyzerFormat)
 
         let (inputSequence, inputBuilder) = AsyncStream.makeStream(of: AnalyzerInput.self)
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            group.addTask {
-                for try await result in transcriber.results {
-                    Self.emit(result, onEvent: onEvent)
+        do {
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                group.addTask {
+                    for try await result in transcriber.results {
+                        try Task.checkCancellation()
+                        Self.emit(result, onEvent: onEvent)
+                    }
                 }
-            }
-            group.addTask {
-                async let analysis: CMTime? = analyzer.analyzeSequence(inputSequence)
-                try await self.pump(
-                    pcmURL: pcmURL,
-                    sourceFormat: sourceFormat,
-                    analyzerFormat: analyzerFormat,
-                    converter: converter,
-                    inputBuilder: inputBuilder
-                )
-                inputBuilder.finish()
-                if let last = try await analysis {
-                    try await analyzer.finalizeAndFinish(through: last)
-                } else {
-                    await analyzer.cancelAndFinishNow()
+                group.addTask {
+                    async let analysis: CMTime? = analyzer.analyzeSequence(inputSequence)
+                    try await self.pump(
+                        pcmURL: pcmURL,
+                        sourceFormat: sourceFormat,
+                        analyzerFormat: analyzerFormat,
+                        converter: converter,
+                        inputBuilder: inputBuilder
+                    )
+                    inputBuilder.finish()
+                    if let last = try await analysis {
+                        try await analyzer.finalizeAndFinish(through: last)
+                    } else {
+                        await analyzer.cancelAndFinishNow()
+                    }
                 }
+                try await group.waitForAll()
             }
-            try await group.waitForAll()
+        } catch {
+            inputBuilder.finish()
+            await analyzer.cancelAndFinishNow()
+            throw error
         }
     }
 
     private static func installAssetsIfNeeded(for transcriber: SpeechTranscriber) async throws {
         let status = await AssetInventory.status(forModules: [transcriber])
-        if status == .installed || status == .supported {
-            return
-        }
-        if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
-            try await request.downloadAndInstall()
+        if status == .installed {
             return
         }
         if status == .unsupported {
             throw LiveSpeechError.localeUnsupported(transcriber.selectedLocales.first?.identifier ?? "")
+        }
+        if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+            try await request.downloadAndInstall()
+            return
         }
     }
 
@@ -163,9 +173,10 @@ final class AppleLiveSpeechSession {
                 draining = true
             }
             var buf = [UInt8](repeating: 0, count: 8192)
-            let readCount = buf.withUnsafeMutableBytes { raw -> Int in
-                guard let base = raw.baseAddress else { return -1 }
-                return Darwin.read(fd, base, raw.count)
+            let (readCount, readErrno) = buf.withUnsafeMutableBytes { raw -> (Int, Int32) in
+                guard let base = raw.baseAddress else { return (-1, EINVAL) }
+                let n = Darwin.read(fd, base, raw.count)
+                return (n, n < 0 ? errno : 0)
             }
             if readCount > 0 {
                 pending.append(contentsOf: buf.prefix(readCount))
@@ -174,7 +185,7 @@ final class AppleLiveSpeechSession {
                     break
                 }
                 try await Task.sleep(nanoseconds: 40_000_000)
-            } else if errno != EINTR {
+            } else if readErrno != EINTR && readErrno != EAGAIN {
                 throw LiveSpeechError.unreadableAudio
             }
 
@@ -205,6 +216,19 @@ final class AppleLiveSpeechSession {
                 samplesFed: samplesFed
             ) {
                 inputBuilder.yield(input.input)
+                samplesFed += Int64(input.consumedFrames)
+            }
+        }
+        if let converter,
+           let tailBuffer = AVAudioPCMBuffer(pcmFormat: analyzerFormat, frameCapacity: 4096) {
+            var error: NSError?
+            let status = converter.convert(to: tailBuffer, error: &error) { _, outStatus in
+                outStatus.pointee = .endOfStream
+                return nil
+            }
+            if status != .error, tailBuffer.frameLength > 0 {
+                let start = CMTime(value: samplesFed, timescale: 16_000)
+                inputBuilder.yield(AnalyzerInput(buffer: tailBuffer, bufferStartTime: start))
             }
         }
     }
@@ -212,11 +236,12 @@ final class AppleLiveSpeechSession {
     private func openPCM(at url: URL) async throws -> Int32 {
         let deadline = Date().addingTimeInterval(3)
         while true {
+            try Task.checkCancellation()
             let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
             if fd >= 0 {
                 return fd
             }
-            if errno != ENOENT || Date() >= deadline {
+            if shouldStop() || errno != ENOENT || Date() >= deadline {
                 throw LiveSpeechError.unreadableAudio
             }
             try await Task.sleep(nanoseconds: 50_000_000)
@@ -247,8 +272,14 @@ final class AppleLiveSpeechSession {
 
         let output: AVAudioPCMBuffer
         if let converter {
+            guard sourceFormat.sampleRate.isFinite, sourceFormat.sampleRate > 0,
+                  analyzerFormat.sampleRate.isFinite, analyzerFormat.sampleRate > 0 else {
+                return nil
+            }
             let ratio = analyzerFormat.sampleRate / sourceFormat.sampleRate
-            let capacity = AVAudioFrameCount(max(32, (Double(frames) * ratio).rounded(.up) + 32))
+            let estimated = (Double(frames) * ratio).rounded(.up) + 32
+            guard estimated.isFinite else { return nil }
+            let capacity = AVAudioFrameCount(max(32, min(1_000_000, estimated)))
             guard let converted = AVAudioPCMBuffer(pcmFormat: analyzerFormat, frameCapacity: capacity) else {
                 return nil
             }

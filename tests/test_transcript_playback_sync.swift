@@ -203,6 +203,42 @@ struct TranscriptPlaybackSyncTests {
             expect(TranscriptPlaybackSync.wordToken(atUTF16Index: 5, in: tokens) != nil, "click on space returns nearest word")
         }
 
+        // 12. Sidecar permissions (0o600), symlink rejection, and surrogate-boundary segment alignment
+        do {
+            let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("ln-sync-sec-\(UUID().uuidString)", isDirectory: true)
+            try? FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+            let sidecar = tmpDir.appendingPathComponent("secure.segments.json")
+            let sample = [TranscriptTimedSegment(start: 0.0, end: 2.0, text: "Secure segment.")]
+            TranscriptPlaybackSync.saveSegments(sample, to: sidecar)
+            let attrs = try? FileManager.default.attributesOfItem(atPath: sidecar.path)
+            let perms = (attrs?[.posixPermissions] as? NSNumber)?.intValue
+            expect(perms == 0o600, "saveSegments writes 0o600 permissions, got \(String(describing: perms))")
+
+            let link = tmpDir.appendingPathComponent("link.segments.json")
+            try? FileManager.default.createSymbolicLink(at: link, withDestinationURL: sidecar)
+            expect(TranscriptPlaybackSync.loadSegments(from: link) == nil, "loadSegments ignores symlinked sidecar files")
+
+            // Window size for short segment is max(400, needleLen * 16). Place surrogate emoji across UTF-16 offset 399..402.
+            let prefix = String(repeating: "a", count: 380)
+            let transcript = prefix + "short needle.     🎙️ tail"
+            let seg = [TranscriptTimedSegment(start: 0.0, end: 5.0, text: "short needle.")]
+            let cues = TranscriptPlaybackSync.buildCues(transcript: transcript, segments: seg, duration: 5.0)
+            expect(cues.count == 1 && !cues[0].isApproximate, "surrogate boundary at search window edge still aligns segment")
+
+            // Short segment (> 400 UTF-16 units after unaligned/edited prefix) still aligns via remainder fallback.
+            let unalignedPrefix = String(repeating: "edited intro word ", count: 35) // > 600 UTF-16 units
+            let longEditedTranscript = unalignedPrefix + "Short tail segment. Next sentence follows cleanly."
+            let segsWithGap = [
+                TranscriptTimedSegment(start: 0.0, end: 5.0, text: "Short tail segment."),
+                TranscriptTimedSegment(start: 5.0, end: 10.0, text: "Next sentence follows cleanly."),
+            ]
+            let gapCues = TranscriptPlaybackSync.buildCues(transcript: longEditedTranscript, segments: segsWithGap, duration: 10.0)
+            expect(gapCues.count == 2 && !gapCues[0].isApproximate && !gapCues[1].isApproximate,
+                   "short segment after >400 UTF-16 unaligned text aligns cleanly (got \(gapCues.count) cues)")
+        }
+
         if failed > 0 {
             fputs("FAILED: \(failed) failed, \(passed) passed\n", stderr)
             exit(1)

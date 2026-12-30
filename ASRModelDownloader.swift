@@ -51,22 +51,83 @@ final class ASRModelDownloader: NSObject, URLSessionDownloadDelegate {
         }
     }
 
+    private final class SessionDelegateProxy: NSObject, URLSessionDownloadDelegate {
+        weak var owner: ASRModelDownloader?
+
+        init(owner: ASRModelDownloader) {
+            self.owner = owner
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            completionHandler: @escaping (URLRequest?) -> Void
+        ) {
+            guard let owner else {
+                completionHandler(nil)
+                return
+            }
+            owner.urlSession(session, task: task, willPerformHTTPRedirection: response, newRequest: request, completionHandler: completionHandler)
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            downloadTask: URLSessionDownloadTask,
+            didWriteData bytesWritten: Int64,
+            totalBytesWritten: Int64,
+            totalBytesExpectedToWrite: Int64
+        ) {
+            owner?.urlSession(session, downloadTask: downloadTask, didWriteData: bytesWritten, totalBytesWritten: totalBytesWritten, totalBytesExpectedToWrite: totalBytesExpectedToWrite)
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            downloadTask: URLSessionDownloadTask,
+            didFinishDownloadingTo location: URL
+        ) {
+            guard let owner else {
+                try? FileManager.default.removeItem(at: location)
+                return
+            }
+            owner.urlSession(session, downloadTask: downloadTask, didFinishDownloadingTo: location)
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            didCompleteWithError error: Error?
+        ) {
+            owner?.urlSession(session, task: task, didCompleteWithError: error)
+        }
+    }
+
     private let catalog: ASRModelCatalog
     private let workQueue = DispatchQueue(label: "com.tony.lecturenotes.asr-downloader", qos: .utility)
     private let stateLock = NSLock()
     private var states: [String: ModelDownloadProgress] = [:]
     private var activeJobs: [String: DownloadJob] = [:]
     private var taskToModelID: [Int: String] = [:]
+    private var _session: URLSession?
 
     private static let maxSingleFileBytes: Int64 = 32 * 1024 * 1024 * 1024
 
-    private lazy var session: URLSession = {
+    private func getOrCreateSession() -> URLSession {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        if let existing = _session {
+            return existing
+        }
         let config = URLSessionConfiguration.ephemeral
         config.waitsForConnectivity = true
         config.httpShouldSetCookies = false
         config.urlCache = nil
-        return URLSession(configuration: config, delegate: self, delegateQueue: nil)
-    }()
+        let proxy = SessionDelegateProxy(owner: self)
+        let created = URLSession(configuration: config, delegate: proxy, delegateQueue: nil)
+        _session = created
+        return created
+    }
 
     init(catalog: ASRModelCatalog = .shared) {
         self.catalog = catalog
@@ -74,7 +135,11 @@ final class ASRModelDownloader: NSObject, URLSessionDownloadDelegate {
     }
 
     deinit {
-        session.invalidateAndCancel()
+        stateLock.lock()
+        let existing = _session
+        _session = nil
+        stateLock.unlock()
+        existing?.invalidateAndCancel()
     }
 
     func state(for modelID: String) -> ModelDownloadProgress {
@@ -244,6 +309,7 @@ final class ASRModelDownloader: NSObject, URLSessionDownloadDelegate {
 
             var isDir: ObjCBool = false
             guard FileManager.default.fileExists(atPath: directoryURL.path, isDirectory: &isDir),
+                  isDir.boolValue,
                   !Self.isSymbolicLink(directoryURL),
                   Self.isContained(directoryURL, inside: self.catalog.modelsRootURL) else {
                 self.updateState(.idle(modelID: model.id))
@@ -568,7 +634,7 @@ final class ASRModelDownloader: NSObject, URLSessionDownloadDelegate {
             let partURL = job.directoryURL.appendingPathComponent(".\(file.filename).part")
             try? fm.removeItem(at: partURL)
 
-            let task = session.downloadTask(with: url)
+            let task = getOrCreateSession().downloadTask(with: url)
             stateLock.lock()
             if job.isCancelled {
                 stateLock.unlock()
@@ -744,16 +810,24 @@ final class ASRModelDownloader: NSObject, URLSessionDownloadDelegate {
         bytes: Int64,
         totalBytes: Int64
     ) {
+        var wasCancelled = false
         stateLock.lock()
         if let job = activeJobs.removeValue(forKey: modelID) {
+            wasCancelled = job.isCancelled
             if let taskID = job.activeTask?.taskIdentifier {
                 taskToModelID.removeValue(forKey: taskID)
             }
             if let partURL = job.currentPartURL {
                 try? FileManager.default.removeItem(at: partURL)
             }
+        } else if states[modelID]?.phase == .cancelled {
+            wasCancelled = true
         }
         stateLock.unlock()
+
+        if wasCancelled {
+            return
+        }
 
         updateState(
             ModelDownloadProgress(
@@ -816,7 +890,7 @@ final class ASRModelDownloader: NSObject, URLSessionDownloadDelegate {
         return fileResolved.hasPrefix(prefix)
     }
 
-    private static func isSafeRedirectURL(_ url: URL) -> Bool {
+    static func isSafeRedirectURL(_ url: URL) -> Bool {
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               components.scheme?.lowercased() == "https",
               components.user == nil,
@@ -825,19 +899,219 @@ final class ASRModelDownloader: NSObject, URLSessionDownloadDelegate {
               !rawHost.isEmpty else {
             return false
         }
-        let host = rawHost.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-        if host == "localhost" || host == "::1" || host == "0.0.0.0"
-            || host.hasPrefix("127.") || host.hasPrefix("10.")
-            || host.hasPrefix("192.168.") || host.hasPrefix("169.254.")
-            || host.hasPrefix("fe80:") || host.hasPrefix("fc") || host.hasPrefix("fd") {
+
+        if let port = components.port, !(1...65535).contains(port) {
             return false
         }
-        if host.hasPrefix("172.") {
-            let parts = host.split(separator: ".")
-            if parts.count == 4, let second = Int(parts[1]), (16...31).contains(second) {
+        if let port = url.port, !(1...65535).contains(port) {
+            return false
+        }
+
+        var host = rawHost
+        if host.hasPrefix("[") || host.hasSuffix("]") {
+            guard host.hasPrefix("[") && host.hasSuffix("]") else { return false }
+            host = String(host.dropFirst().dropLast())
+        }
+        if host.contains("%") {
+            return false
+        }
+        while host.hasSuffix(".") {
+            host.removeLast()
+        }
+        guard !host.isEmpty else { return false }
+
+        if host == "localhost"
+            || host.hasSuffix(".localhost")
+            || host == "local"
+            || host.hasSuffix(".local")
+            || host == "metadata"
+            || host.hasSuffix(".metadata")
+            || host == "metadata.google.internal"
+            || host == "internal"
+            || host.hasSuffix(".internal") {
+            return false
+        }
+
+        if host.contains(":") {
+            var addr6 = in6_addr()
+            guard inet_pton(AF_INET6, host, &addr6) == 1 else {
                 return false
             }
+            return isSafePublicIPv6(addr6)
         }
+
+        if let ipv4 = parseIPv4Address(host) {
+            return isSafePublicIPv4(ipv4)
+        }
+
+        return true
+    }
+
+    private static func parseIPv4Part(_ part: String) -> UInt64? {
+        guard !part.isEmpty else { return nil }
+        if part.hasPrefix("0x") || part.hasPrefix("0X") {
+            let digits = part.dropFirst(2)
+            guard !digits.isEmpty,
+                  digits.unicodeScalars.allSatisfy({
+                      ("0"..."9").contains($0) || ("a"..."f").contains($0) || ("A"..."F").contains($0)
+                  }) else {
+                return nil
+            }
+            return UInt64(digits, radix: 16)
+        }
+        if part.hasPrefix("0") && part.count > 1 {
+            guard part.unicodeScalars.allSatisfy({ ("0"..."7").contains($0) }) else {
+                return nil
+            }
+            return UInt64(part, radix: 8)
+        }
+        guard part.unicodeScalars.allSatisfy({ ("0"..."9").contains($0) }) else {
+            return nil
+        }
+        return UInt64(part, radix: 10)
+    }
+
+    private static func parseIPv4Address(_ host: String) -> UInt32? {
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+        guard (1...4).contains(parts.count) else { return nil }
+        var values: [UInt64] = []
+        values.reserveCapacity(parts.count)
+        for part in parts {
+            guard let val = parseIPv4Part(part) else { return nil }
+            values.append(val)
+        }
+        switch values.count {
+        case 1:
+            guard values[0] <= 0xFFFF_FFFF else { return nil }
+            return UInt32(values[0])
+        case 2:
+            guard values[0] <= 0xFF, values[1] <= 0xFF_FFFF else { return nil }
+            return UInt32((values[0] << 24) | values[1])
+        case 3:
+            guard values[0] <= 0xFF, values[1] <= 0xFF, values[2] <= 0xFFFF else { return nil }
+            return UInt32((values[0] << 24) | (values[1] << 16) | values[2])
+        case 4:
+            guard values.allSatisfy({ $0 <= 0xFF }) else { return nil }
+            return UInt32((values[0] << 24) | (values[1] << 16) | (values[2] << 8) | values[3])
+        default:
+            return nil
+        }
+    }
+
+    private static func isSafePublicIPv4(_ ip: UInt32) -> Bool {
+        let o1 = (ip >> 24) & 0xFF
+        let o2 = (ip >> 16) & 0xFF
+        let o3 = (ip >> 8) & 0xFF
+
+        if o1 == 0 { return false }                             // 0.0.0.0/8 (this network)
+        if o1 == 10 { return false }                            // 10.0.0.0/8 (RFC 1918)
+        if o1 == 100 && (o2 & 0xC0) == 64 { return false }      // 100.64.0.0/10 (CGNAT)
+        if o1 == 127 { return false }                           // 127.0.0.0/8 (loopback)
+        if o1 == 169 && o2 == 254 { return false }              // 169.254.0.0/16 (link-local / metadata)
+        if o1 == 172 && (16...31).contains(o2) { return false } // 172.16.0.0/12 (RFC 1918)
+        if o1 == 192 && o2 == 0 && o3 == 0 { return false }     // 192.0.0.0/24 (IETF protocol)
+        if o1 == 192 && o2 == 0 && o3 == 2 { return false }     // 192.0.2.0/24 (TEST-NET-1)
+        if o1 == 192 && o2 == 168 { return false }              // 192.168.0.0/16 (RFC 1918)
+        if o1 == 198 && (o2 == 18 || o2 == 19) { return false } // 198.18.0.0/15 (benchmarking)
+        if o1 == 198 && o2 == 51 && o3 == 100 { return false }  // 198.51.100.0/24 (TEST-NET-2)
+        if o1 == 203 && o2 == 0 && o3 == 113 { return false }   // 203.0.113.0/24 (TEST-NET-3)
+        if o1 >= 224 { return false }                           // 224.0.0.0/4+ (multicast/reserved/broadcast)
+        return true
+    }
+
+    private static func isSafePublicIPv6(_ addr: in6_addr) -> Bool {
+        var copy = addr
+        let bytes = withUnsafeBytes(of: &copy) { Array($0) }
+        guard bytes.count == 16 else { return false }
+
+        // ::/96 covers :: (unspecified), ::1 (loopback), and deprecated IPv4-compatible ::w.x.y.z
+        if bytes[0..<12].allSatisfy({ $0 == 0 }) {
+            return false
+        }
+
+        // ::ffff:0:0/96 (IPv4-mapped IPv6) -> validate embedded IPv4
+        if bytes[0..<10].allSatisfy({ $0 == 0 }) && bytes[10] == 0xFF && bytes[11] == 0xFF {
+            let embeddedIPv4 = (UInt32(bytes[12]) << 24)
+                | (UInt32(bytes[13]) << 16)
+                | (UInt32(bytes[14]) << 8)
+                | UInt32(bytes[15])
+            return isSafePublicIPv4(embeddedIPv4)
+        }
+
+        // ::ffff:0:0:0/96 (SIIT IPv4-translated IPv6)
+        if bytes[0..<8].allSatisfy({ $0 == 0 })
+            && bytes[8] == 0xFF && bytes[9] == 0xFF
+            && bytes[10] == 0x00 && bytes[11] == 0x00 {
+            return false
+        }
+
+        // 64:ff9b::/96 (NAT64 well-known prefix) -> validate embedded IPv4
+        if bytes[0] == 0x00 && bytes[1] == 0x64 && bytes[2] == 0xFF && bytes[3] == 0x9B
+            && bytes[4..<12].allSatisfy({ $0 == 0 }) {
+            let embeddedIPv4 = (UInt32(bytes[12]) << 24)
+                | (UInt32(bytes[13]) << 16)
+                | (UInt32(bytes[14]) << 8)
+                | UInt32(bytes[15])
+            return isSafePublicIPv4(embeddedIPv4)
+        }
+
+        // 64:ff9b:1::/48 (NAT64 local-use)
+        if bytes[0] == 0x00 && bytes[1] == 0x64 && bytes[2] == 0xFF && bytes[3] == 0x9B
+            && bytes[4] == 0x00 && bytes[5] == 0x01 {
+            return false
+        }
+
+        // 100::/64 (discard-only)
+        if bytes[0] == 0x01 && bytes[1] == 0x00 && bytes[2..<8].allSatisfy({ $0 == 0 }) {
+            return false
+        }
+
+        // 2001::/32 (Teredo tunneling)
+        if bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0x00 && bytes[3] == 0x00 {
+            return false
+        }
+
+        // 2001:2::/48 (Benchmarking)
+        if bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0x00 && bytes[3] == 0x02
+            && bytes[4] == 0x00 && bytes[5] == 0x00 {
+            return false
+        }
+
+        // 2001:10::/28 & 2001:20::/28 (ORCHID / ORCHIDv2)
+        if bytes[0] == 0x20 && bytes[1] == 0x01 && ((bytes[2] & 0xF0) == 0x10 || (bytes[2] & 0xF0) == 0x20) {
+            return false
+        }
+
+        // 2001:db8::/32 (documentation)
+        if bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0x0D && bytes[3] == 0xB8 {
+            return false
+        }
+
+        // 2002::/16 (6to4 tunneling, embeds IPv4 in bytes 2..<6)
+        if bytes[0] == 0x20 && bytes[1] == 0x02 {
+            return false
+        }
+
+        // 3fff::/20 (documentation RFC 9637)
+        if bytes[0] == 0x3F && bytes[1] == 0xFF && (bytes[2] & 0xF0) == 0x00 {
+            return false
+        }
+
+        // fc00::/7 (Unique Local Addresses)
+        if (bytes[0] & 0xFE) == 0xFC {
+            return false
+        }
+
+        // fe80::/10 (Link-Local Unicast) & fec0::/10 (Deprecated Site-Local)
+        if bytes[0] == 0xFE && ((bytes[1] & 0xC0) == 0x80 || (bytes[1] & 0xC0) == 0xC0) {
+            return false
+        }
+
+        // ff00::/8 (Multicast)
+        if bytes[0] == 0xFF {
+            return false
+        }
+
         return true
     }
 

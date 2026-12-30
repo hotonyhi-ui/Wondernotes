@@ -172,18 +172,25 @@ enum NotesDestination {
         }
         guard let children = try? fileManager.contentsOfDirectory(
             at: source,
-            includingPropertiesForKeys: [.isRegularFileKey],
+            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
             options: [.skipsHiddenFiles]
         ) else {
             return 0
         }
 
+        let resolvedDest = destination.resolvingSymlinksInPath().standardizedFileURL
+        let destPath = resolvedDest.path
         var copied = 0
         for child in children where child.pathExtension.lowercased() == "md" {
-            guard (try? child.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
+            guard let values = try? child.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                  values.isSymbolicLink != true,
+                  values.isRegularFile == true else {
                 continue
             }
             let target = destination.appendingPathComponent(child.lastPathComponent)
+            guard target.resolvingSymlinksInPath().standardizedFileURL.deletingLastPathComponent().path == destPath else {
+                continue
+            }
             if fileManager.fileExists(atPath: target.path) {
                 continue
             }
@@ -220,7 +227,7 @@ enum NotesDestination {
         for export in exports {
             let name = export.fileName.trimmingCharacters(in: .whitespacesAndNewlines)
             let contents = export.contents.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !name.isEmpty, !contents.isEmpty else { continue }
+            guard !name.isEmpty, !name.hasPrefix("."), !contents.isEmpty else { continue }
 
             let initialTarget = destination.appendingPathComponent(name)
             guard initialTarget.standardizedFileURL.deletingLastPathComponent().path == destination.standardizedFileURL.path,
@@ -228,7 +235,8 @@ enum NotesDestination {
                 continue
             }
             // Skip files that already existed on disk before this batch.
-            if existingOnDisk.contains(name.lowercased()) || fileManager.fileExists(atPath: initialTarget.path) {
+            if !batchWritten.contains(name.lowercased())
+                && (existingOnDisk.contains(name.lowercased()) || fileManager.fileExists(atPath: initialTarget.path)) {
                 continue
             }
 
@@ -244,7 +252,7 @@ enum NotesDestination {
             do {
                 try (contents.hasSuffix("\n") ? contents : contents + "\n")
                     .write(to: target, atomically: true, encoding: .utf8)
-                batchWritten.insert(safeName)
+                batchWritten.insert(safeName.lowercased())
                 written += 1
             } catch {
                 continue
@@ -256,7 +264,7 @@ enum NotesDestination {
     static func exportFileName(lectureID: String, title: String, storedPath: String?) -> String {
         let trimmedID = sanitizeExportComponent(lectureID)
         if trimmedID.hasPrefix("lecture-") {
-            return "\(trimmedID).md"
+            return trimmedID.lowercased().hasSuffix(".md") ? trimmedID : "\(trimmedID).md"
         }
         if let storedPath, !storedPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let storedName = sanitizeExportComponent(URL(fileURLWithPath: storedPath).lastPathComponent)

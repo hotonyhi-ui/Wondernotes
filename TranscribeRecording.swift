@@ -163,6 +163,10 @@ struct TranscribeRecording {
             LectureNotesPaths.customModelsFileURL,
         ]
         for url in urls {
+            let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+            if (attrs?[.type] as? FileAttributeType) == .typeSymbolicLink {
+                continue
+            }
             guard let data = try? Data(contentsOf: url),
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let models = json["models"] as? [[String: Any]] else {
@@ -197,6 +201,7 @@ struct TranscribeRecording {
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = FileHandle.standardError
+        defer { try? pipe.fileHandleForReading.close() }
         try process.run()
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()

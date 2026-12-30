@@ -1112,7 +1112,8 @@ final class ObsidianMarkdownNotesTextView: TimestampAwareNotesTextView {
               let layoutManager = layoutManager,
               let textContainer = textContainer,
               let storage = textStorage,
-              storage.length > 0 else {
+              storage.length > 0,
+              parsedDocumentTextSnapshot == storage.string else {
             return
         }
 
@@ -1642,12 +1643,14 @@ final class ObsidianMarkdownNotesTextView: TimestampAwareNotesTextView {
 
     private func checkboxTargets() -> [CheckboxHitTarget] {
         guard editingMode == .livePreview,
+              !hasMarkedText(),
               !isHidden,
               bounds.width > 1,
               let layoutManager = layoutManager,
               let textContainer = textContainer,
               let storage = textStorage,
-              storage.length > 0 else {
+              storage.length > 0,
+              parsedDocumentTextSnapshot == storage.string else {
             return []
         }
         let origin = textContainerOrigin
@@ -1673,12 +1676,14 @@ final class ObsidianMarkdownNotesTextView: TimestampAwareNotesTextView {
 
     private func calloutFoldTargets() -> [CalloutFoldHitTarget] {
         guard editingMode == .livePreview,
+              !hasMarkedText(),
               !isHidden,
               bounds.width > 1,
               let layoutManager = layoutManager,
               let textContainer = textContainer,
               let storage = textStorage,
-              storage.length > 0 else {
+              storage.length > 0,
+              parsedDocumentTextSnapshot == storage.string else {
             return []
         }
         let origin = textContainerOrigin
@@ -1721,19 +1726,25 @@ final class ObsidianMarkdownNotesTextView: TimestampAwareNotesTextView {
     }
 
     private func linkURLAt(viewPoint point: NSPoint) -> URL? {
-        guard let charIndex = characterIndexAt(viewPoint: point) else { return nil }
+        guard !hasMarkedText(),
+              parsedDocumentTextSnapshot == string,
+              let charIndex = characterIndexAt(viewPoint: point) else { return nil }
         for token in parsedDocument.inlineTokens {
             if case let .link(_, _, labelRange, _, urlString) = token,
-               NSLocationInRange(charIndex, labelRange),
-               let url = URL(string: urlString),
-               let scheme = url.scheme?.lowercased() {
-                if scheme == "mailto" {
-                    return url
-                }
-                if (scheme == "http" || scheme == "https"),
-                   let host = url.host,
-                   !host.isEmpty {
-                    return url
+               NSLocationInRange(charIndex, labelRange) {
+                let encoded = urlString.replacingOccurrences(of: " ", with: "%20")
+                if let url = URL(string: encoded) ?? URL(string: urlString),
+                   let scheme = url.scheme?.lowercased() {
+                    if scheme == "mailto" {
+                        let recipient = url.absoluteString.dropFirst("mailto:".count).trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !recipient.isEmpty {
+                            return url
+                        }
+                    } else if (scheme == "http" || scheme == "https"),
+                              let host = url.host,
+                              !host.isEmpty {
+                        return url
+                    }
                 }
             }
         }
@@ -1741,7 +1752,9 @@ final class ObsidianMarkdownNotesTextView: TimestampAwareNotesTextView {
     }
 
     private func wikilinkTargetAt(viewPoint point: NSPoint) -> String? {
-        guard let charIndex = characterIndexAt(viewPoint: point) else { return nil }
+        guard !hasMarkedText(),
+              parsedDocumentTextSnapshot == string,
+              let charIndex = characterIndexAt(viewPoint: point) else { return nil }
         for token in parsedDocument.inlineTokens {
             if case let .wikilink(_, _, displayRange, _, target, _) = token,
                NSLocationInRange(charIndex, displayRange) {
@@ -1752,7 +1765,9 @@ final class ObsidianMarkdownNotesTextView: TimestampAwareNotesTextView {
     }
 
     private func tagNameAt(viewPoint point: NSPoint) -> String? {
-        guard let charIndex = characterIndexAt(viewPoint: point) else { return nil }
+        guard !hasMarkedText(),
+              parsedDocumentTextSnapshot == string,
+              let charIndex = characterIndexAt(viewPoint: point) else { return nil }
         for token in parsedDocument.inlineTokens {
             if case let .tag(fullRange, name) = token,
                NSLocationInRange(charIndex, fullRange) {
@@ -2133,19 +2148,14 @@ final class ObsidianMarkdownNotesTextView: TimestampAwareNotesTextView {
     }
 
     override func flagsChanged(with event: NSEvent) {
-        guard let window = window else {
-            super.flagsChanged(with: event)
-            return
-        }
+        super.flagsChanged(with: event)
+        guard let window = window else { return }
         let windowPoint = window.mouseLocationOutsideOfEventStream
         if isCoveredByOverlay(atWindowPoint: windowPoint) {
             return
         }
         let viewPoint = convert(windowPoint, from: nil)
-        guard bounds.contains(viewPoint) else {
-            super.flagsChanged(with: event)
-            return
-        }
+        guard bounds.contains(viewPoint) else { return }
         if event.modifierFlags.contains(.command), isOverCommandClickableToken(at: viewPoint) {
             NSCursor.pointingHand.set()
         } else if !event.modifierFlags.contains(.command),
@@ -2336,6 +2346,7 @@ final class ObsidianMarkdownNotesTextView: TimestampAwareNotesTextView {
 
         // ⌥↑ / ⌥↓: move lines up/down
         if flags == .option {
+            guard isEditable else { return super.performKeyEquivalent(with: event) }
             if event.keyCode == 126 {
                 if let edit = ObsidianMarkdownEngine.moveLines(in: string, selectedRange: selectedRange(), up: true) {
                     applyEdit(edit)
@@ -2355,12 +2366,12 @@ final class ObsidianMarkdownNotesTextView: TimestampAwareNotesTextView {
         }
 
         if flags == .command {
+            if chars == "t", let onInsertTimestampRequested, isEditable {
+                onInsertTimestampRequested()
+                return true
+            }
+            guard isEditable else { return super.performKeyEquivalent(with: event) }
             switch chars {
-            case "t":
-                if let onInsertTimestampRequested {
-                    onInsertTimestampRequested()
-                    return true
-                }
             case "b":
                 applyEdit(ObsidianMarkdownEngine.toggleInlineWrap(in: string, selectedRange: selectedRange(), open: "**", close: "**"))
                 return true
@@ -2380,6 +2391,11 @@ final class ObsidianMarkdownNotesTextView: TimestampAwareNotesTextView {
                 break
             }
         } else if flags == [.command, .shift] {
+            if chars == "m" {
+                toggleEditingMode()
+                return true
+            }
+            guard isEditable else { return super.performKeyEquivalent(with: event) }
             switch chars {
             case "x":
                 applyEdit(ObsidianMarkdownEngine.toggleInlineWrap(in: string, selectedRange: selectedRange(), open: "~~", close: "~~"))
@@ -2389,9 +2405,6 @@ final class ObsidianMarkdownNotesTextView: TimestampAwareNotesTextView {
                 return true
             case "k":
                 applyEdit(ObsidianMarkdownEngine.deleteCurrentLines(in: string, selectedRange: selectedRange()))
-                return true
-            case "m":
-                toggleEditingMode()
                 return true
             default:
                 break
@@ -2449,9 +2462,11 @@ final class ObsidianMarkdownNotesTextView: TimestampAwareNotesTextView {
         // Change Callout Type ▸ (when right-clicking or caret is on a callout line)
         let viewPoint = convert(event.locationInWindow, from: nil)
         let probeChar = characterIndexAt(viewPoint: viewPoint) ?? selectedRange().location
-        if let calloutBlock = parsedDocument.calloutBlocks.last(where: {
-            probeChar >= $0.blockRange.location && probeChar <= NSMaxRange($0.blockRange)
-        }) {
+        let activeDoc = (parsedDocumentTextSnapshot == string) ? parsedDocument : ObsidianMarkdownEngine.parse(text: string)
+        if !hasMarkedText(),
+           let calloutBlock = activeDoc.calloutBlocks.last(where: {
+               probeChar >= $0.blockRange.location && probeChar <= NSMaxRange($0.blockRange)
+           }) {
             contextMenuTargetCalloutHeaderRange = calloutBlock.headerLineRange
             let currentCanonical = ObsidianCalloutStyle.style(for: calloutBlock.type).canonicalType
 

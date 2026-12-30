@@ -177,6 +177,40 @@ private final class PillIconButton: HoverAwareButton {
     }
 }
 
+private final class PillStatusDotView: NSView {
+    var dotColor: NSColor = .systemGray {
+        didSet { updateColor() }
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        updateColor()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        wantsLayer = true
+        updateColor()
+    }
+
+    override func layout() {
+        super.layout()
+        layer?.cornerRadius = min(bounds.width, bounds.height) / 2
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColor()
+    }
+
+    private func updateColor() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = dotColor.cgColor
+        }
+    }
+}
+
 private final class PassThroughLabel: NSTextField {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
@@ -506,7 +540,7 @@ final class FloatingPillController: NSObject, NSWindowDelegate, NSSplitViewDeleg
     // Header views
     private let headerView = DraggableHeaderView(frame: .zero)
     private let clickArea = DraggableClickArea(frame: NSRect(x: 0, y: 0, width: 152, height: 36))
-    private let dotView = NSView(frame: NSRect(x: 13, y: 13, width: 10, height: 10))
+    private let dotView = PillStatusDotView(frame: NSRect(x: 13, y: 13, width: 10, height: 10))
     private let labelField = NSTextField(frame: NSRect(x: 29, y: 9, width: 120, height: 18))
     private let primaryButton = PillIconButton(frame: NSRect(x: 156, y: 6, width: 24, height: 24))
     private let stopButton = PillIconButton(frame: NSRect(x: 182, y: 6, width: 24, height: 24))
@@ -646,9 +680,11 @@ final class FloatingPillController: NSObject, NSWindowDelegate, NSSplitViewDeleg
         let storedHeight = defaults.object(forKey: Self.scratchpadHeightKey) != nil
             ? defaults.double(forKey: Self.scratchpadHeightKey)
             : Double(Self.defaultScratchpadSize.height)
+        let safeWidth = storedWidth.isFinite ? storedWidth : Double(Self.defaultScratchpadSize.width)
+        let safeHeight = storedHeight.isFinite ? storedHeight : Double(Self.defaultScratchpadSize.height)
         self.scratchpadSize = NSSize(
-            width: Self.clamp(CGFloat(storedWidth), min: Self.scratchpadMinSize.width, max: Self.scratchpadMaxSize.width),
-            height: Self.clamp(CGFloat(storedHeight), min: Self.scratchpadMinSize.height, max: Self.scratchpadMaxSize.height)
+            width: Self.clamp(CGFloat(safeWidth), min: Self.scratchpadMinSize.width, max: Self.scratchpadMaxSize.width),
+            height: Self.clamp(CGFloat(safeHeight), min: Self.scratchpadMinSize.height, max: Self.scratchpadMaxSize.height)
         )
 
         if let rawPane = defaults.string(forKey: Self.paneModeKey),
@@ -661,7 +697,8 @@ final class FloatingPillController: NSObject, NSWindowDelegate, NSSplitViewDeleg
         let storedRatio = defaults.object(forKey: Self.splitRatioKey) != nil
             ? defaults.double(forKey: Self.splitRatioKey)
             : Double(Self.defaultSplitRatio)
-        self.splitRatio = Self.clamp(CGFloat(storedRatio), min: 0.2, max: 0.8)
+        let safeRatio = storedRatio.isFinite ? storedRatio : Double(Self.defaultSplitRatio)
+        self.splitRatio = Self.clamp(CGFloat(safeRatio), min: 0.2, max: 0.8)
 
         let initialSize: NSSize
         switch initialMode {
@@ -719,6 +756,17 @@ final class FloatingPillController: NSObject, NSWindowDelegate, NSSplitViewDeleg
 
     deinit {
         NotificationCenter.default.removeObserver(self)
+        let panelToClose = panel
+        splitView.delegate = nil
+        notesTextView.delegate = nil
+        panelToClose.delegate = nil
+        if Thread.isMainThread {
+            panelToClose.orderOut(nil)
+        } else {
+            DispatchQueue.main.async {
+                panelToClose.orderOut(nil)
+            }
+        }
     }
 
     @objc private func handleAppLanguageDidChange() {
@@ -935,7 +983,7 @@ final class FloatingPillController: NSObject, NSWindowDelegate, NSSplitViewDeleg
 
     func update(_ state: FloatingPillState) {
         lastState = state
-        dotView.layer?.backgroundColor = dotColor(for: state.phase).cgColor
+        dotView.dotColor = dotColor(for: state.phase)
         labelField.stringValue = state.displayText
         updateClickAreaTooltip()
 
@@ -1050,19 +1098,37 @@ final class FloatingPillController: NSObject, NSWindowDelegate, NSSplitViewDeleg
     // MARK: - Static Geometry & Helpers
 
     static func targetFrame(from currentFrame: NSRect, targetSize: NSSize, within visibleFrame: NSRect) -> NSRect {
-        let width = min(targetSize.width, visibleFrame.width)
-        let height = min(targetSize.height, visibleFrame.height)
-        let rawX = currentFrame.midX >= visibleFrame.midX
-            ? currentFrame.maxX - width
-            : currentFrame.minX
-        let rawY = currentFrame.maxY - height
-        let minX = visibleFrame.minX
-        let maxX = max(visibleFrame.minX, visibleFrame.maxX - width)
-        let minY = visibleFrame.minY
-        let maxY = max(visibleFrame.minY, visibleFrame.maxY - height)
+        let safeVisibleX = visibleFrame.origin.x.isFinite ? visibleFrame.origin.x : 0
+        let safeVisibleY = visibleFrame.origin.y.isFinite ? visibleFrame.origin.y : 0
+        let safeVisibleW = (visibleFrame.size.width.isFinite && visibleFrame.size.width > 0) ? visibleFrame.size.width : 1440
+        let safeVisibleH = (visibleFrame.size.height.isFinite && visibleFrame.size.height > 0) ? visibleFrame.size.height : 900
+        let safeVisible = NSRect(x: safeVisibleX, y: safeVisibleY, width: safeVisibleW, height: safeVisibleH)
+
+        let safeTargetW = (targetSize.width.isFinite && targetSize.width >= 0) ? targetSize.width : pillSize.width
+        let safeTargetH = (targetSize.height.isFinite && targetSize.height >= 0) ? targetSize.height : pillSize.height
+
+        let width = min(safeTargetW, safeVisible.width)
+        let height = min(safeTargetH, safeVisible.height)
+
+        let curW = (currentFrame.size.width.isFinite && currentFrame.size.width >= 0) ? currentFrame.size.width : width
+        let curH = (currentFrame.size.height.isFinite && currentFrame.size.height >= 0) ? currentFrame.size.height : height
+        let curX = currentFrame.origin.x.isFinite ? currentFrame.origin.x : (safeVisible.maxX - curW - 16)
+        let curY = currentFrame.origin.y.isFinite ? currentFrame.origin.y : (safeVisible.maxY - curH - 16)
+        let safeCurrent = NSRect(x: curX, y: curY, width: curW, height: curH)
+
+        let rawX = safeCurrent.midX >= safeVisible.midX
+            ? safeCurrent.maxX - width
+            : safeCurrent.minX
+        let rawY = safeCurrent.maxY - height
+        let minX = safeVisible.minX
+        let maxX = max(safeVisible.minX, safeVisible.maxX - width)
+        let minY = safeVisible.minY
+        let maxY = max(safeVisible.minY, safeVisible.maxY - height)
+        let finalX = rawX.isFinite ? min(max(rawX, minX), maxX) : minX
+        let finalY = rawY.isFinite ? min(max(rawY, minY), maxY) : minY
         return NSRect(
-            x: min(max(rawX, minX), maxX),
-            y: min(max(rawY, minY), maxY),
+            x: finalX,
+            y: finalY,
             width: width,
             height: height
         )
@@ -1107,7 +1173,7 @@ final class FloatingPillController: NSObject, NSWindowDelegate, NSSplitViewDeleg
 
         dotView.wantsLayer = true
         dotView.layer?.cornerRadius = 5
-        dotView.layer?.backgroundColor = NSColor.systemGray.cgColor
+        dotView.dotColor = .systemGray
         clickArea.addSubview(dotView)
 
         labelField.isEditable = false
@@ -1467,7 +1533,8 @@ final class FloatingPillController: NSObject, NSWindowDelegate, NSSplitViewDeleg
             let expandX = collapseX - 2 - 24
             expandButton.frame = NSRect(x: expandX, y: btnY, width: 24, height: 24)
 
-            let paneW: CGFloat = max(116, min(140, paneModeControl.fittingSize.width))
+            let maxAllowedPaneW = max(116, expandX - 6 - (40 + 4 + 24 + 2 + 24 + 6))
+            let paneW: CGFloat = min(maxAllowedPaneW, max(116, ceil(paneModeControl.fittingSize.width)))
             let paneX = expandX - 6 - paneW
             paneModeControl.frame = NSRect(x: paneX, y: 8, width: paneW, height: 22)
 
@@ -1499,13 +1566,18 @@ final class FloatingPillController: NSObject, NSWindowDelegate, NSSplitViewDeleg
         let headerH: CGFloat = 22
         let scrollH = max(0, size.height - headerH)
         transcriptHeaderView.frame = NSRect(x: 0, y: size.height - headerH, width: size.width, height: headerH)
-        transcriptTitleLabel.frame = NSRect(x: 10, y: 3, width: 76, height: 16)
 
         let copyX = max(10, size.width - 8 - 20)
         copyTranscriptButton.frame = NSRect(x: copyX, y: 1, width: 20, height: 20)
 
-        let latestW: CGFloat = 60
-        let latestX = max(88, copyX - 6 - latestW)
+        let titleMaxW = max(48, copyX - 16)
+        let titleW = min(titleMaxW, max(60, ceil(transcriptTitleLabel.intrinsicContentSize.width) + 2))
+        transcriptTitleLabel.frame = NSRect(x: 10, y: 3, width: titleW, height: 16)
+
+        let minLatestX = transcriptTitleLabel.frame.maxX + 6
+        let desiredLatestW = max(56, ceil(jumpToLatestButton.intrinsicContentSize.width) + 12)
+        let latestW = min(desiredLatestW, max(0, copyX - 6 - minLatestX))
+        let latestX = max(minLatestX, copyX - 6 - latestW)
         jumpToLatestButton.frame = NSRect(x: latestX, y: 2, width: latestW, height: 18)
 
         transcriptScrollView.frame = NSRect(x: 0, y: 0, width: size.width, height: scrollH)
@@ -1519,14 +1591,18 @@ final class FloatingPillController: NSObject, NSWindowDelegate, NSSplitViewDeleg
         let headerH: CGFloat = 22
         let scrollH = max(0, size.height - headerH)
         notesHeaderView.frame = NSRect(x: 0, y: size.height - headerH, width: size.width, height: headerH)
-        notesTitleLabel.frame = NSRect(x: 10, y: 3, width: 70, height: 16)
 
-        let tsW: CGFloat = 46
+        let tsW = max(46, min(72, ceil(timestampButton.intrinsicContentSize.width) + 8))
         let tsX = max(82, size.width - 8 - tsW)
         timestampButton.frame = NSRect(x: tsX, y: 1, width: tsW, height: 20)
 
-        let savedW: CGFloat = 76
-        let savedX = max(82, tsX - 6 - savedW)
+        let titleW = min(max(60, ceil(notesTitleLabel.intrinsicContentSize.width) + 2), max(60, tsX - 24))
+        notesTitleLabel.frame = NSRect(x: 10, y: 3, width: titleW, height: 16)
+
+        let minSavedX = notesTitleLabel.frame.maxX + 6
+        let desiredSavedW = max(60, ceil(notesSavedLabel.intrinsicContentSize.width) + 4)
+        let savedW = min(desiredSavedW, max(0, tsX - 6 - minSavedX))
+        let savedX = max(minSavedX, tsX - 6 - savedW)
         notesSavedLabel.frame = NSRect(x: savedX, y: 3, width: savedW, height: 15)
 
         notesScrollView.frame = NSRect(x: 0, y: 0, width: size.width, height: scrollH)
@@ -1628,6 +1704,9 @@ final class FloatingPillController: NSObject, NSWindowDelegate, NSSplitViewDeleg
             panel.makeFirstResponder(notesTextView)
         }
         if isTranscriptPinned && !transcriptTextView.string.isEmpty && paneMode != .notes {
+            if let container = transcriptTextView.textContainer {
+                transcriptTextView.layoutManager?.ensureLayout(for: container)
+            }
             scrollTranscriptToBottom()
         }
     }
@@ -1752,7 +1831,8 @@ final class FloatingPillController: NSObject, NSWindowDelegate, NSSplitViewDeleg
     }
 
     private static func clamp(_ value: CGFloat, min minVal: CGFloat, max maxVal: CGFloat) -> CGFloat {
-        Swift.min(Swift.max(value, minVal), maxVal)
+        guard value.isFinite else { return minVal }
+        return Swift.min(Swift.max(value, minVal), maxVal)
     }
 
     private static func initialOrigin(forSize size: NSSize) -> NSPoint {
@@ -1765,11 +1845,18 @@ final class FloatingPillController: NSObject, NSWindowDelegate, NSSplitViewDeleg
         let targetFrame: NSRect
         if defaults.object(forKey: originXKey) != nil,
            defaults.object(forKey: originYKey) != nil {
-            rawOrigin = NSPoint(
-                x: defaults.double(forKey: originXKey),
-                y: defaults.double(forKey: originYKey)
-            )
-            targetFrame = screen(containingOrClosestTo: rawOrigin, in: screens)?.visibleFrame ?? defaultFrame
+            let storedX = defaults.double(forKey: originXKey)
+            let storedY = defaults.double(forKey: originYKey)
+            if storedX.isFinite, storedY.isFinite {
+                rawOrigin = NSPoint(x: storedX, y: storedY)
+                targetFrame = screen(containingOrClosestTo: rawOrigin, in: screens)?.visibleFrame ?? defaultFrame
+            } else {
+                targetFrame = defaultFrame
+                rawOrigin = NSPoint(
+                    x: targetFrame.maxX - size.width - 16,
+                    y: targetFrame.maxY - size.height - 16
+                )
+            }
         } else {
             targetFrame = defaultFrame
             rawOrigin = NSPoint(
@@ -1867,6 +1954,7 @@ final class FloatingPillController: NSObject, NSWindowDelegate, NSSplitViewDeleg
 
     @objc private func handleCopyTranscript() {
         let text = transcriptTextView.string
+        guard !text.isEmpty else { return }
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
@@ -1879,7 +1967,7 @@ final class FloatingPillController: NSObject, NSWindowDelegate, NSSplitViewDeleg
             guard let self, self.copyFeedbackGeneration == generation else { return }
             self.copyTranscriptButton.image = self.makeIconImage(
                 symbolName: "doc.on.doc",
-                accessibilityDescription: "Copy transcript",
+                accessibilityDescription: L10n.tr("transcript.copy_accessibility"),
                 pointSize: 10.5
             )
         }

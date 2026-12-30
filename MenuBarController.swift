@@ -97,6 +97,8 @@ final class MenuBarController: NSObject {
     private var lastState: MenuBarState?
     private var languageChangeObserver: NSObjectProtocol?
 
+    var statusItemForTesting: NSStatusItem { statusItem }
+
     private let statusMenuItem = NSMenuItem(title: L10n.tr("status.ready"), action: nil, keyEquivalent: "")
     private let toggleWindowItem = NSMenuItem(title: L10n.tr("menubar.hide_wondernotes"), action: #selector(handleToggleWindow), keyEquivalent: "")
     private let togglePillItem = NSMenuItem(title: L10n.tr("menubar.show_floating_pill"), action: #selector(handleToggleFloatingPill), keyEquivalent: "")
@@ -176,6 +178,16 @@ final class MenuBarController: NSObject {
     deinit {
         if let observer = languageChangeObserver {
             NotificationCenter.default.removeObserver(observer)
+        }
+        let item = statusItem
+        if Thread.isMainThread {
+            item.menu = nil
+            NSStatusBar.system.removeStatusItem(item)
+        } else {
+            DispatchQueue.main.async {
+                item.menu = nil
+                NSStatusBar.system.removeStatusItem(item)
+            }
         }
     }
 

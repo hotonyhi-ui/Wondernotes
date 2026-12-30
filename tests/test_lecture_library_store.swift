@@ -403,6 +403,52 @@ private func testRecordingsStorageHelperExcludesLibraryJSON() throws {
     print("PASS: RecordingsStorageHelper excludes library.json & library.json.tmp")
 }
 
+private func testSameSecondDisambiguatedStemsReconcileAndTrash() throws {
+    let dir = try makeTempDir(prefix: "ll-disambig")
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let stem1 = "lecture-2026-12-30_01-00-00"
+    let stem2 = "lecture-2026-12-30_01-00-00-2"
+
+    let audio1 = dir.appendingPathComponent("\(stem1).m4a")
+    let notes1 = dir.appendingPathComponent("\(stem1).notes.txt")
+    let segs1 = dir.appendingPathComponent("\(stem1).txt.segments.json")
+    let audio2 = dir.appendingPathComponent("\(stem2).m4a")
+    let notes2 = dir.appendingPathComponent("\(stem2).notes.txt")
+    let segs2 = dir.appendingPathComponent("\(stem2).txt.segments.json")
+
+    try writeBytes([0x01], to: audio1)
+    try writeText("first notes", to: notes1)
+    try writeText("[]", to: segs1)
+    try writeBytes([0x02], to: audio2)
+    try writeText("second notes", to: notes2)
+    try writeText("[]", to: segs2)
+
+    expectEqual(RecordingsStorageHelper.stem(for: audio1), stem1, "stem1 audio preserves base stem")
+    expectEqual(RecordingsStorageHelper.stem(for: audio2), stem2, "stem2 audio preserves -2 suffix")
+    expectEqual(RecordingsStorageHelper.stem(for: notes2), stem2, "stem2 notes preserves -2 suffix")
+    expectEqual(RecordingsStorageHelper.stem(for: segs2), stem2, "stem2 segments preserves -2 suffix")
+
+    let store = LectureLibraryStore(recordingsDirectory: dir)
+    store.loadAndReconcile()
+    expectEqual(store.lectures.count, 2, "loadAndReconcile preserves both base and -2 same-second lectures")
+    expectEqual(store.lecture(id: stem1)?.notesFileName, "\(stem1).notes.txt", "base lecture keeps its notes")
+    expectEqual(store.lecture(id: stem2)?.notesFileName, "\(stem2).notes.txt", "-2 lecture keeps its notes")
+
+    try store.trashLecture(id: stem2)
+    let fm = FileManager.default
+    expect(!fm.fileExists(atPath: audio2.path), "-2 audio should be trashed")
+    expect(!fm.fileExists(atPath: notes2.path), "-2 notes should be trashed")
+    expect(!fm.fileExists(atPath: segs2.path), "-2 segments should be trashed")
+    expect(fm.fileExists(atPath: audio1.path), "base audio must NOT be trashed when trashing -2 lecture")
+    expect(fm.fileExists(atPath: notes1.path), "base notes must NOT be trashed when trashing -2 lecture")
+    expect(fm.fileExists(atPath: segs1.path), "base segments must NOT be trashed when trashing -2 lecture")
+    expect(store.lecture(id: stem1) != nil, "base lecture remains in store")
+    expect(store.lecture(id: stem2) == nil, "-2 lecture removed from store")
+
+    print("PASS: same-second disambiguated -2 stems reconcile and trash independently")
+}
+
 @main
 struct LectureLibraryStoreTests {
     static func main() throws {
@@ -414,6 +460,7 @@ struct LectureLibraryStoreTests {
         try testTrashLecturePreservesObsidianNote()
         try testTitledDraftSurvivesReloadWithoutSidecarFiles()
         try testRecordingsStorageHelperExcludesLibraryJSON()
-        print("ALL 8 TESTS PASSED")
+        try testSameSecondDisambiguatedStemsReconcileAndTrash()
+        print("ALL 9 TESTS PASSED")
     }
 }

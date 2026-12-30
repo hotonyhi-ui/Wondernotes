@@ -23,8 +23,17 @@ final class GlobalHotKeyManager {
     private(set) var isScratchpadHotKeyRegistered: Bool = false
     private(set) var isPauseRegistered: Bool = false
     private(set) var isStopRegistered: Bool = false
+    private(set) var eventHandlerInstallCountForTesting: Int = 0
+
+    private final class CallbackContext {
+        weak var manager: GlobalHotKeyManager?
+        init(manager: GlobalHotKeyManager) {
+            self.manager = manager
+        }
+    }
 
     private var eventHandlerRef: EventHandlerRef?
+    private var eventHandlerContext: Unmanaged<CallbackContext>?
     private var pauseHotKeyRef: EventHotKeyRef?
     private var stopHotKeyRef: EventHotKeyRef?
     private var scratchpadHotKeyRef: EventHotKeyRef?
@@ -41,7 +50,10 @@ final class GlobalHotKeyManager {
             eventClass: OSType(kEventClassKeyboard),
             eventKind: UInt32(kEventHotKeyPressed)
         )
-        let userData = Unmanaged.passUnretained(self).toOpaque()
+        let context = CallbackContext(manager: self)
+        let retainedContext = Unmanaged.passRetained(context)
+        let userData = retainedContext.toOpaque()
+        eventHandlerInstallCountForTesting += 1
         var handlerRef: EventHandlerRef?
         let handlerStatus = InstallEventHandler(
             GetApplicationEventTarget(),
@@ -49,7 +61,10 @@ final class GlobalHotKeyManager {
                 guard let event, let userData else {
                     return OSStatus(eventNotHandledErr)
                 }
-                let manager = Unmanaged<GlobalHotKeyManager>.fromOpaque(userData).takeUnretainedValue()
+                let context = Unmanaged<CallbackContext>.fromOpaque(userData).takeUnretainedValue()
+                guard let manager = context.manager else {
+                    return OSStatus(eventNotHandledErr)
+                }
                 var hotKeyID = EventHotKeyID()
                 let paramStatus = GetEventParameter(
                     event,
@@ -91,10 +106,44 @@ final class GlobalHotKeyManager {
         )
 
         guard handlerStatus == noErr, let handlerRef else {
+            retainedContext.release()
             return false
         }
         eventHandlerRef = handlerRef
+        eventHandlerContext = retainedContext
         return true
+    }
+
+    private static func teardownCarbonHandles(
+        hotKeyRefs: [EventHotKeyRef],
+        eventHandlerRef: EventHandlerRef?,
+        context: Unmanaged<CallbackContext>?
+    ) {
+        let perform = {
+            for ref in hotKeyRefs {
+                UnregisterEventHotKey(ref)
+            }
+            if let eventHandlerRef {
+                RemoveEventHandler(eventHandlerRef)
+            }
+            context?.release()
+        }
+        if Thread.isMainThread {
+            perform()
+        } else {
+            DispatchQueue.main.async(execute: perform)
+        }
+    }
+
+    private func removeEventHandlerIfUnused() {
+        guard !isRegistered, !isScratchpadHotKeyRegistered, eventHandlerRef != nil || eventHandlerContext != nil else {
+            return
+        }
+        let handlerRef = eventHandlerRef
+        let context = eventHandlerContext
+        eventHandlerRef = nil
+        eventHandlerContext = nil
+        Self.teardownCarbonHandles(hotKeyRefs: [], eventHandlerRef: handlerRef, context: context)
     }
 
     @discardableResult
@@ -106,6 +155,9 @@ final class GlobalHotKeyManager {
 
         guard binding.enabled else {
             return true
+        }
+        guard HotKeyBinding.isValid(keyCode: binding.keyCode, carbonModifiers: binding.carbonModifiers) else {
+            return false
         }
 
         self.onToggleScratchpad = onToggle
@@ -125,26 +177,34 @@ final class GlobalHotKeyManager {
             0,
             &scratchpadRef
         )
-        scratchpadHotKeyRef = scratchpadRef
-        guard scratchpadStatus == noErr, scratchpadRef != nil else {
+        guard scratchpadStatus == noErr, let scratchpadRef else {
             unregisterScratchpadHotKey()
             return false
         }
-
+        scratchpadHotKeyRef = scratchpadRef
         isScratchpadHotKeyRegistered = true
         return true
     }
 
     func unregisterScratchpadHotKey() {
+        var refs: [EventHotKeyRef] = []
         if let scratchpadHotKeyRef {
-            UnregisterEventHotKey(scratchpadHotKeyRef)
+            refs.append(scratchpadHotKeyRef)
             self.scratchpadHotKeyRef = nil
         }
         onToggleScratchpad = nil
         isScratchpadHotKeyRegistered = false
-        if !isRegistered, let eventHandlerRef {
-            RemoveEventHandler(eventHandlerRef)
-            self.eventHandlerRef = nil
+
+        var handlerRef: EventHandlerRef?
+        var context: Unmanaged<CallbackContext>?
+        if !isRegistered {
+            handlerRef = eventHandlerRef
+            context = eventHandlerContext
+            eventHandlerRef = nil
+            eventHandlerContext = nil
+        }
+        if !refs.isEmpty || handlerRef != nil || context != nil {
+            Self.teardownCarbonHandles(hotKeyRefs: refs, eventHandlerRef: handlerRef, context: context)
         }
     }
 
@@ -164,12 +224,20 @@ final class GlobalHotKeyManager {
             return true
         }
 
+        let pauseValid = HotKeyBinding.isValid(keyCode: pauseBinding.keyCode, carbonModifiers: pauseBinding.carbonModifiers)
+        let stopValid = HotKeyBinding.isValid(keyCode: stopBinding.keyCode, carbonModifiers: stopBinding.carbonModifiers)
+        let pauseEnabledAndValid = pauseBinding.enabled && pauseValid
+        let stopEnabledAndValid = stopBinding.enabled && stopValid
+        guard pauseEnabledAndValid || stopEnabledAndValid else {
+            return false
+        }
+
         guard ensureEventHandlerInstalled() else {
             unregisterRecordingHotKeys()
             return false
         }
 
-        if pauseBinding.enabled {
+        if pauseEnabledAndValid {
             var pauseRef: EventHotKeyRef?
             let pauseID = EventHotKeyID(signature: Self.hotKeySignature, id: Self.pauseHotKeyID)
             let pauseStatus = RegisterEventHotKey(
@@ -191,7 +259,7 @@ final class GlobalHotKeyManager {
             isPauseRegistered = false
         }
 
-        if stopBinding.enabled {
+        if stopEnabledAndValid {
             var stopRef: EventHotKeyRef?
             let stopID = EventHotKeyID(signature: Self.hotKeySignature, id: Self.stopHotKeyID)
             let stopStatus = RegisterEventHotKey(
@@ -214,21 +282,19 @@ final class GlobalHotKeyManager {
         }
 
         isRegistered = pauseHotKeyRef != nil || stopHotKeyRef != nil
-        if !isRegistered && !isScratchpadHotKeyRegistered, let eventHandlerRef {
-            RemoveEventHandler(eventHandlerRef)
-            self.eventHandlerRef = nil
-        }
+        removeEventHandlerIfUnused()
 
         return (!pauseBinding.enabled || isPauseRegistered) && (!stopBinding.enabled || isStopRegistered)
     }
 
     func unregisterRecordingHotKeys() {
+        var refs: [EventHotKeyRef] = []
         if let pauseHotKeyRef {
-            UnregisterEventHotKey(pauseHotKeyRef)
+            refs.append(pauseHotKeyRef)
             self.pauseHotKeyRef = nil
         }
         if let stopHotKeyRef {
-            UnregisterEventHotKey(stopHotKeyRef)
+            refs.append(stopHotKeyRef)
             self.stopHotKeyRef = nil
         }
         onPause = nil
@@ -236,18 +302,29 @@ final class GlobalHotKeyManager {
         isPauseRegistered = false
         isStopRegistered = false
         isRegistered = false
-        if !isScratchpadHotKeyRegistered, let eventHandlerRef {
-            RemoveEventHandler(eventHandlerRef)
-            self.eventHandlerRef = nil
+
+        var handlerRef: EventHandlerRef?
+        var context: Unmanaged<CallbackContext>?
+        if !isScratchpadHotKeyRegistered {
+            handlerRef = eventHandlerRef
+            context = eventHandlerContext
+            eventHandlerRef = nil
+            eventHandlerContext = nil
+        }
+        if !refs.isEmpty || handlerRef != nil || context != nil {
+            Self.teardownCarbonHandles(hotKeyRefs: refs, eventHandlerRef: handlerRef, context: context)
         }
     }
 
     func unregisterAll() {
         unregisterRecordingHotKeys()
         unregisterScratchpadHotKey()
-        if let eventHandlerRef {
-            RemoveEventHandler(eventHandlerRef)
-            self.eventHandlerRef = nil
+        if eventHandlerRef != nil || eventHandlerContext != nil {
+            let handlerRef = eventHandlerRef
+            let context = eventHandlerContext
+            eventHandlerRef = nil
+            eventHandlerContext = nil
+            Self.teardownCarbonHandles(hotKeyRefs: [], eventHandlerRef: handlerRef, context: context)
         }
     }
 

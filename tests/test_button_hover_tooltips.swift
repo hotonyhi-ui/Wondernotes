@@ -66,6 +66,52 @@ struct ButtonHoverTooltipTests {
         let idleTips = Set(buttons(in: pill).compactMap(\.toolTip))
         expect(idleTips.contains("Record"), "idle Start recording hover label is Record")
 
+        // HoverAwareButton & HoverAwarePopUpButton clear hover state when hidden and refresh on appearance change
+        let hoverHost = NSWindow(
+            contentRect: NSRect(x: -4000, y: -4000, width: 200, height: 100),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let hoverButton = HoverAwareButton(frame: NSRect(x: 10, y: 10, width: 80, height: 24))
+        hoverButton.appliesDefaultHoverFill = true
+        hoverHost.contentView?.addSubview(hoverButton)
+        hoverButton.appearance = NSAppearance(named: .aqua)
+        hoverButton.setPointerHovered(true)
+        let lightHoverColor = hoverButton.layer?.backgroundColor
+        hoverButton.appearance = NSAppearance(named: .darkAqua)
+        hoverButton.viewDidChangeEffectiveAppearance()
+        let darkHoverColor = hoverButton.layer?.backgroundColor
+        expect(lightHoverColor != darkHoverColor, "HoverAwareButton refreshes hover background when effectiveAppearance changes")
+        hoverButton.isHidden = true
+        expect(!hoverButton.isPointerHovered, "HoverAwareButton clears isPointerHovered when hidden")
+
+        let hoverPopup = HoverAwarePopUpButton(frame: NSRect(x: 10, y: 50, width: 100, height: 24), pullsDown: false)
+        hoverHost.contentView?.addSubview(hoverPopup)
+        hoverPopup.setPointerHovered(true)
+        hoverPopup.isHidden = true
+        expect(!hoverPopup.isPointerHovered, "HoverAwarePopUpButton clears isPointerHovered when hidden")
+
+        // MenuBarController removes its NSStatusItem from NSStatusBar.system on deinit
+        weak var leakedStatusItem: NSStatusItem?
+        autoreleasepool {
+            let controller = MenuBarController(actions: MenuBarActions(
+                onToggleWindow: {},
+                onStartRecording: {},
+                onTogglePause: {},
+                onStopRecording: {},
+                onMakeNote: {},
+                onOpenLastNote: {},
+                onOpenLastNoteInObsidian: {},
+                onRevealLastNoteInFinder: {},
+                onStopServers: {},
+                onQuit: {}
+            ))
+            leakedStatusItem = controller.statusItemForTesting
+        }
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
+        expect(leakedStatusItem == nil, "MenuBarController removes NSStatusItem on deinit instead of leaking it")
+
         if failed > 0 {
             fputs("FAILED: \(failed) failed, \(passed) passed\n", stderr)
             exit(1)

@@ -678,7 +678,14 @@ final class HotKeyRecorderControl: HoverAwareButton {
     }
 
     deinit {
-        stopRecording()
+        removeMonitors()
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if window != nil && newWindow == nil {
+            stopRecording()
+        }
     }
 
     static func isDuplicate(candidate: HotKeyBinding, against others: [HotKeyBinding]) -> Bool {
@@ -720,6 +727,9 @@ final class HotKeyRecorderControl: HoverAwareButton {
         isRecordingShortcut = true
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
+            if event.isARepeat {
+                return nil
+            }
             let result = self.validate(
                 keyCode: UInt32(event.keyCode),
                 modifierFlags: event.modifierFlags
@@ -738,7 +748,7 @@ final class HotKeyRecorderControl: HoverAwareButton {
                 return nil
             }
         }
-        outsideClickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+        outsideClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
             guard let self else { return event }
             if event.window === self.window {
                 let localPoint = self.convert(event.locationInWindow, from: nil)
@@ -751,7 +761,7 @@ final class HotKeyRecorderControl: HoverAwareButton {
         }
     }
 
-    func stopRecording() {
+    private func removeMonitors() {
         if let monitor = keyMonitor {
             NSEvent.removeMonitor(monitor)
             keyMonitor = nil
@@ -760,6 +770,10 @@ final class HotKeyRecorderControl: HoverAwareButton {
             NSEvent.removeMonitor(monitor)
             outsideClickMonitor = nil
         }
+    }
+
+    func stopRecording() {
+        removeMonitors()
         if isRecordingShortcut {
             isRecordingShortcut = false
         }
@@ -926,6 +940,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
     private var localModelRowViews: [String: LocalModelRowViews] = [:]
     private var cloudProviderRowViews: [CloudASRProvider: CloudProviderRowViews] = [:]
     private var cloudTestMessages: [CloudASRProvider: (ok: Bool, text: String)] = [:]
+    private var inFlightCloudTests: Set<CloudASRProvider> = []
+    private var cloudTestGenerations: [CloudASRProvider: UInt64] = [:]
     private var manageLanguagesSheet: NSWindow?
     private var manageLanguagesCheckboxes: [String: NSButton] = [:]
     private var manageLanguagesWarningLabel: NSTextField?
@@ -1000,6 +1016,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
     }
 
     deinit {
+        hfFetchTask?.cancel()
         if let observer = appActivationObserver {
             NotificationCenter.default.removeObserver(observer)
         }
@@ -1339,7 +1356,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
     private func restoreWindowWidthAfterSearchIfNeeded() {
         guard let window else { return }
         let visibleWidth = (window.screen ?? NSScreen.main)?.visibleFrame.width ?? Self.defaultWindowSize.width
-        window.maxSize = NSSize(width: visibleWidth, height: 10_000)
+        window.maxSize = searchQuery.isEmpty
+            ? NSSize(width: 10_000, height: 10_000)
+            : NSSize(width: visibleWidth, height: 10_000)
         let targetWidth = min(windowWidthBeforeSearch ?? window.frame.width, visibleWidth)
         if searchQuery.isEmpty {
             windowWidthBeforeSearch = nil
@@ -1359,11 +1378,39 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
     }
 
     func controlTextDidChange(_ obj: Notification) {
-        guard obj.object as? NSSearchField === searchField else { return }
-        applySearchQuery(searchField.stringValue)
+        if obj.object as? NSSearchField === searchField {
+            applySearchQuery(searchField.stringValue)
+            return
+        }
+        if let field = obj.object as? NSTextField, field === hfRepoField {
+            if hfInspectionResult != nil {
+                hfInspectionResult = nil
+                hfWeightPopUp?.isEnabled = false
+                hfMMProjPopUp?.isEnabled = false
+                hfRuntimePopUp?.isEnabled = false
+                hfLanguagesPopUp?.isEnabled = false
+                hfDisplayNameField?.isEnabled = false
+                hfDownloadButton?.isEnabled = false
+            }
+        }
+    }
+
+    func controlTextDidEndEditing(_ obj: Notification) {
+        guard let field = obj.object as? NSTextField,
+              let customViews = cloudProviderRowViews[.customOpenAI],
+              field === customViews.baseURLField || field === customViews.modelIDField else {
+            return
+        }
+        if persistCustomOpenAIFields() {
+            actions.onSettingsChanged()
+        }
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        if control === hfRepoField && commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            handleFetchHFRepoClicked()
+            return true
+        }
         guard control === searchField else { return false }
         if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
             if searchQuery.isEmpty {
@@ -1494,12 +1541,19 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         clearDynamicRefs()
 
         if results.isEmpty {
-            let empty = makeSingleLineLabel(
-                L10n.tr("settings.search.empty_hint"),
-                font: .systemFont(ofSize: 12.5, weight: .regular),
-                color: .secondaryLabelColor
-            )
+            let empty = NSTextField(wrappingLabelWithString: L10n.tr("settings.search.empty_hint"))
+            empty.font = .systemFont(ofSize: 12.5, weight: .regular)
+            empty.textColor = .secondaryLabelColor
+            empty.lineBreakMode = .byWordWrapping
+            empty.maximumNumberOfLines = 0
+            empty.isSelectable = false
+            empty.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            empty.translatesAutoresizingMaskIntoConstraints = false
             detailStack.addArrangedSubview(empty)
+            empty.widthAnchor.constraint(
+                equalTo: detailStack.widthAnchor,
+                constant: -(Self.contentHorizontalPadding * 2)
+            ).isActive = true
         } else {
             var currentGroup: SettingsSection?
             var groupRows: [NSView] = []
@@ -1708,7 +1762,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
             chunkPopup.menu?.addItem(item)
         }
         selectDoubleItem(in: chunkPopup, value: settings.liveTranscriptChunkSeconds)
-        chunkPopup.isEnabled = settings.liveTranscriptEnabled
+        chunkPopup.isEnabled = chunkIntervalControlEnabled()
         chunkIntervalPopUp = chunkPopup
 
         let liveCard = makeCard(rows: [
@@ -3365,6 +3419,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
             baseField.font = .monospacedSystemFont(ofSize: 11.5, weight: .regular)
             baseField.controlSize = .small
             baseField.identifier = NSUserInterfaceItemIdentifier("custom_base_url")
+            baseField.delegate = self
             baseField.target = self
             baseField.action = #selector(handleCustomOpenAIFieldsChanged(_:))
             baseField.translatesAutoresizingMaskIntoConstraints = false
@@ -3374,6 +3429,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
             modelField.font = .monospacedSystemFont(ofSize: 11.5, weight: .regular)
             modelField.controlSize = .small
             modelField.identifier = NSUserInterfaceItemIdentifier("custom_model_id")
+            modelField.delegate = self
             modelField.target = self
             modelField.action = #selector(handleCustomOpenAIFieldsChanged(_:))
             modelField.translatesAutoresizingMaskIntoConstraints = false
@@ -3469,12 +3525,20 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
             views.clearButton.isEnabled = false
         }
 
-        if let msg = cloudTestMessages[views.provider] {
+        if inFlightCloudTests.contains(views.provider) {
+            views.testButton.isEnabled = false
             views.resultLabel.isHidden = false
-            views.resultLabel.stringValue = msg.text
-            views.resultLabel.textColor = msg.ok ? MainWindowTheme.stateSaved : MainWindowTheme.stateRecording
+            views.resultLabel.stringValue = "Testing connection…"
+            views.resultLabel.textColor = .secondaryLabelColor
         } else {
-            views.resultLabel.isHidden = true
+            views.testButton.isEnabled = true
+            if let msg = cloudTestMessages[views.provider] {
+                views.resultLabel.isHidden = false
+                views.resultLabel.stringValue = msg.text
+                views.resultLabel.textColor = msg.ok ? MainWindowTheme.stateSaved : MainWindowTheme.stateRecording
+            } else {
+                views.resultLabel.isHidden = true
+            }
         }
     }
 
@@ -3491,6 +3555,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
             defer: false
         )
         sheet.title = L10n.tr("settings.manage_languages.title")
+        sheet.isReleasedWhenClosed = false
 
         let root = NSView(frame: sheet.contentRect(forFrameRect: sheet.frame))
         root.translatesAutoresizingMaskIntoConstraints = true
@@ -3617,7 +3682,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
     // MARK: - State Application
 
     private func applyState(_ state: SettingsViewState) {
-        if let appLangPopup = appLanguagePopUp {
+        if let appLangPopup = appLanguagePopUp, !appLangPopup.isHighlighted {
             populateAppLanguagePopUp(appLangPopup)
         }
         if let appearanceSeg = appearanceSegmented {
@@ -3649,10 +3714,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         if let summarySwitch = showSummaryDefaultSwitch {
             summarySwitch.state = settings.showSummaryInspectorByDefault ? .on : .off
         }
-        if let langPopup = languagePopUp {
+        if let langPopup = languagePopUp, !langPopup.isHighlighted {
             populateLanguagePopUp(langPopup)
         }
-        if let tmplPopup = templatePopUp {
+        if let tmplPopup = templatePopUp, !tmplPopup.isHighlighted {
             populateTemplatePopUp(tmplPopup)
         }
         if let statsLabel = recordingsStatsLabel {
@@ -3741,7 +3806,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
             liveSwitch.state = settings.useFastLocalModelForLivePreview ? .on : .off
         }
         if let livePopup = fastLivePreviewPopUp {
-            populateFastLivePreviewPopUp(livePopup)
+            if !livePopup.isHighlighted {
+                populateFastLivePreviewPopUp(livePopup)
+            }
             livePopup.isEnabled = settings.useFastLocalModelForLivePreview
         }
         var localModelsChanged = false
@@ -4589,6 +4656,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
 
     @objc private func handleHotKeySwitchChanged(_ sender: NSSwitch) {
         guard let slot = slot(forTag: sender.tag) else { return }
+        stopActiveShortcutRecording()
         var current = binding(for: slot)
         current.enabled = (sender.state == .on)
         setBinding(current, for: slot)
@@ -4834,6 +4902,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         let repoField = NSTextField()
         repoField.placeholderString = "e.g. ggml-org/Qwen3-ASR-1.7B-GGUF or https://huggingface.co/…"
         repoField.font = .monospacedSystemFont(ofSize: 11.5, weight: .regular)
+        repoField.delegate = self
         repoField.target = self
         repoField.action = #selector(handleFetchHFRepoClicked)
         repoField.translatesAutoresizingMaskIntoConstraints = false
@@ -5193,30 +5262,32 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
     }
 
     @objc private func handleCustomOpenAIFieldsChanged(_ sender: NSTextField) {
-        persistCustomOpenAIFields()
-        actions.onSettingsChanged()
+        if persistCustomOpenAIFields() {
+            actions.onSettingsChanged()
+        }
     }
 
     @discardableResult
     private func persistCustomOpenAIFields() -> Bool {
         guard let views = cloudProviderRowViews[.customOpenAI] else { return true }
-        var valid = true
+        var nextBaseURL = settings.customOpenAIBaseURL
         if let baseField = views.baseURLField {
             let raw = baseField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             if raw.isEmpty {
-                settings.customOpenAIBaseURL = ""
+                nextBaseURL = ""
             } else if KeychainHelper.validateCustomOpenAIBaseURL(raw) != nil {
-                settings.customOpenAIBaseURL = raw
+                nextBaseURL = raw
             } else {
-                valid = false
                 cloudTestMessages[.customOpenAI] = (false, "Use a valid https:// base URL (or http://localhost) without embedded credentials or query strings.")
                 updateCloudProviderRow(views, state: currentState)
+                return false
             }
         }
+        settings.customOpenAIBaseURL = nextBaseURL
         if let modelField = views.modelIDField {
             settings.customOpenAIModelID = modelField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        return valid
+        return true
     }
 
     @objc private func handleSaveCloudKeyClicked(_ sender: NSButton) {
@@ -5231,24 +5302,37 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         let key = views.keyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         if key.isEmpty {
             if provider == .customOpenAI {
+                cloudTestGenerations[provider] = (cloudTestGenerations[provider] ?? 0) &+ 1
+                inFlightCloudTests.remove(provider)
                 cloudTestMessages[provider] = (true, "Endpoint settings saved.")
                 updateCloudProviderRow(views, state: currentState)
                 actions.onSettingsChanged()
                 return
             }
+            cloudTestGenerations[provider] = (cloudTestGenerations[provider] ?? 0) &+ 1
+            inFlightCloudTests.remove(provider)
             cloudTestMessages[provider] = (false, "Paste an API key before saving.")
             updateCloudProviderRow(views, state: currentState)
             return
         }
+        cloudTestGenerations[provider] = (cloudTestGenerations[provider] ?? 0) &+ 1
+        inFlightCloudTests.remove(provider)
         let saved = actions.onSaveCloudKey(provider, key)
         if saved {
             // Clear the input immediately so the key doesn't linger in memory/UI.
             views.keyField.stringValue = ""
-            cloudTestMessages[provider] = (true, "Saved to Keychain.")
+            if var state = currentState {
+                state.configuredCloudProviders.insert(provider)
+                currentState = state
+                pendingState = state
+            }
+            cloudTestMessages[provider] = (true, "Saved in Keychain.")
         } else {
             cloudTestMessages[provider] = (false, "Could not save API key to Keychain.")
         }
-        updateCloudProviderRow(views, state: currentState)
+        if let currentViews = cloudProviderRowViews[provider] {
+            updateCloudProviderRow(currentViews, state: currentState)
+        }
         actions.onSettingsChanged()
     }
 
@@ -5259,8 +5343,18 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
             return
         }
         views.keyField.stringValue = ""
+        cloudTestGenerations[provider] = (cloudTestGenerations[provider] ?? 0) &+ 1
+        inFlightCloudTests.remove(provider)
         cloudTestMessages[provider] = nil
+        if var state = currentState {
+            state.configuredCloudProviders.remove(provider)
+            currentState = state
+            pendingState = state
+        }
         actions.onDeleteCloudKey(provider)
+        if let currentViews = cloudProviderRowViews[provider] {
+            updateCloudProviderRow(currentViews, state: currentState)
+        }
         actions.onSettingsChanged()
     }
 
@@ -5277,19 +5371,24 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSSe
         let baseURL = views.baseURLField?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? settings.customOpenAIBaseURL
         let modelID = views.modelIDField?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? settings.customOpenAIModelID
 
-        views.testButton.isEnabled = false
-        views.resultLabel.isHidden = false
-        views.resultLabel.stringValue = "Testing connection…"
-        views.resultLabel.textColor = .secondaryLabelColor
+        let nextGeneration = (cloudTestGenerations[provider] ?? 0) &+ 1
+        cloudTestGenerations[provider] = nextGeneration
+        inFlightCloudTests.insert(provider)
+        updateCloudProviderRow(views, state: currentState)
 
         actions.onTestCloudProvider(provider, pendingKey, baseURL, modelID) { [weak self] ok, message in
-            DispatchQueue.main.async {
-                guard let self else { return }
+            let applyResult = { [weak self] in
+                guard let self, self.cloudTestGenerations[provider] == nextGeneration else { return }
+                self.inFlightCloudTests.remove(provider)
                 self.cloudTestMessages[provider] = (ok, message)
                 if let currentViews = self.cloudProviderRowViews[provider] {
-                    currentViews.testButton.isEnabled = true
                     self.updateCloudProviderRow(currentViews, state: self.currentState)
                 }
+            }
+            if Thread.isMainThread {
+                applyResult()
+            } else {
+                DispatchQueue.main.async(execute: applyResult)
             }
         }
     }

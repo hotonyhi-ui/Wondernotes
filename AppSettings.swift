@@ -199,7 +199,7 @@ enum RecordingsStorageHelper {
     ]
 
     private static let lectureStampRegex = try! NSRegularExpression(
-        pattern: #"^lecture-\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}"#
+        pattern: #"^lecture-\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(?:-\d+)?(?=\.|$)"#
     )
 
     private static let knownSuffixes = [
@@ -329,22 +329,24 @@ enum RecordingsStorageHelper {
         in directory: URL,
         keys: [URLResourceKey]
     ) -> [(url: URL, values: URLResourceValues?)] {
+        var requestKeys = Set(keys)
+        requestKeys.insert(.isSymbolicLinkKey)
+        requestKeys.insert(.isRegularFileKey)
         guard let urls = try? FileManager.default.contentsOfDirectory(
             at: directory,
-            includingPropertiesForKeys: keys,
+            includingPropertiesForKeys: Array(requestKeys),
             options: [.skipsHiddenFiles]
         ) else {
             return []
         }
 
-        let keySet = Set(keys)
         return urls.compactMap { url in
             let name = url.lastPathComponent
             if name.hasPrefix(".") || excludedLibraryFileNames.contains(name.lowercased()) {
                 return nil
             }
-            let values = try? url.resourceValues(forKeys: keySet)
-            if values?.isDirectory == true {
+            let values = try? url.resourceValues(forKeys: requestKeys)
+            if values?.isDirectory == true || values?.isSymbolicLink == true || values?.isRegularFile != true {
                 return nil
             }
             return (url: url, values: values)
@@ -457,6 +459,7 @@ final class AppSettings: @unchecked Sendable {
                 NotificationCenter.default.post(name: .appLanguageDidChange, object: self)
             } else {
                 DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
                     NotificationCenter.default.post(name: .appLanguageDidChange, object: self)
                 }
             }
@@ -534,7 +537,17 @@ final class AppSettings: @unchecked Sendable {
 
             var migrated: [String: String] = [:]
             // Prefer explicit canonical keys over legacy aliases when both are present.
-            for (rawKey, rawValue) in rawDict.sorted(by: { $0.key == "qwen_yue_en" && $1.key != "qwen_yue_en" }) {
+            let orderedEntries = rawDict.sorted { lhs, rhs in
+                let lhsTrimmed = lhs.key.trimmingCharacters(in: .whitespacesAndNewlines)
+                let rhsTrimmed = rhs.key.trimmingCharacters(in: .whitespacesAndNewlines)
+                let lhsIsCanonical = Self.migrateLanguageID(lhsTrimmed) == lhsTrimmed
+                let rhsIsCanonical = Self.migrateLanguageID(rhsTrimmed) == rhsTrimmed
+                if lhsIsCanonical != rhsIsCanonical {
+                    return !lhsIsCanonical
+                }
+                return lhs.key < rhs.key
+            }
+            for (rawKey, rawValue) in orderedEntries {
                 let key = Self.migrateLanguageID(rawKey)
                 let value = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !key.isEmpty && !value.isEmpty {
@@ -598,8 +611,13 @@ final class AppSettings: @unchecked Sendable {
 
     var customOpenAIBaseURL: String {
         get {
-            defaults.string(forKey: Keys.customOpenAIBaseURL)?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard let raw = defaults.string(forKey: Keys.customOpenAIBaseURL)?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+                  !raw.isEmpty,
+                  KeychainHelper.validateCustomOpenAIBaseURL(raw) != nil else {
+                return ""
+            }
+            return raw
         }
         set {
             let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -607,11 +625,7 @@ final class AppSettings: @unchecked Sendable {
                 defaults.set("", forKey: Keys.customOpenAIBaseURL)
                 return
             }
-            guard let components = URLComponents(string: trimmed),
-                  components.user == nil,
-                  components.password == nil,
-                  components.query == nil,
-                  components.fragment == nil else {
+            guard KeychainHelper.validateCustomOpenAIBaseURL(trimmed) != nil else {
                 return
             }
             defaults.set(trimmed, forKey: Keys.customOpenAIBaseURL)
@@ -650,7 +664,10 @@ final class AppSettings: @unchecked Sendable {
 
     var liveTranscriptChunkSeconds: Double {
         get { max(2.0, double(forKey: Keys.liveTranscriptChunkSeconds, default: 6.0)) }
-        set { defaults.set(max(2.0, newValue), forKey: Keys.liveTranscriptChunkSeconds) }
+        set {
+            guard newValue.isFinite else { return }
+            defaults.set(max(2.0, newValue), forKey: Keys.liveTranscriptChunkSeconds)
+        }
     }
 
     var silenceAlertEnabled: Bool {
@@ -660,7 +677,10 @@ final class AppSettings: @unchecked Sendable {
 
     var silenceAlertSeconds: Double {
         get { max(1.0, double(forKey: Keys.silenceAlertSeconds, default: 12.0)) }
-        set { defaults.set(max(1.0, newValue), forKey: Keys.silenceAlertSeconds) }
+        set {
+            guard newValue.isFinite else { return }
+            defaults.set(max(1.0, newValue), forKey: Keys.silenceAlertSeconds)
+        }
     }
 
     var effectiveSilenceAlertSeconds: Double {
@@ -840,7 +860,10 @@ final class AppSettings: @unchecked Sendable {
 
     var serverIdleTimeoutSeconds: Double {
         get { max(0.0, double(forKey: Keys.serverIdleTimeoutSeconds, default: 900.0)) }
-        set { defaults.set(max(0.0, newValue), forKey: Keys.serverIdleTimeoutSeconds) }
+        set {
+            guard newValue.isFinite else { return }
+            defaults.set(max(0.0, newValue), forKey: Keys.serverIdleTimeoutSeconds)
+        }
     }
 
     var effectiveServerIdleTimeoutSeconds: Double {
@@ -924,7 +947,8 @@ final class AppSettings: @unchecked Sendable {
 
     private func double(forKey key: String, default defaultValue: Double) -> Double {
         if let number = defaults.object(forKey: key) as? NSNumber {
-            return number.doubleValue
+            let value = number.doubleValue
+            return value.isFinite ? value : defaultValue
         }
         return defaultValue
     }

@@ -67,6 +67,17 @@ struct LectureSidebarSelectionTests {
         expectEqual(selection.selectedIDs, Set<String>(), "prune can clear a selection that is no longer visible")
         expectEqual(selection.primaryID, nil, "prune clears a primary lecture that is no longer visible")
 
+        // Prune recovers primaryID if primaryID was nil while selectedIDs still has visible entries
+        selection.replace(primaryID: nil, selectedIDs: ["c", "b"], anchorID: "z")
+        selection.prune(visibleIDs: ["a", "b", "c"])
+        expectEqual(selection.primaryID, "b", "prune recovers first visible selected lecture when primaryID was nil")
+        expectEqual(selection.anchorID, "b", "prune resets stale anchorID not in visibleIDs")
+
+        // Shift-click recovers safely when anchorID is no longer in visibleIDs
+        selection.replace(primaryID: "b", selectedIDs: ["b"], anchorID: "deleted-id")
+        selection.click("d", modifiers: [.shift], visibleIDs: ["a", "b", "c", "d"])
+        expectEqual(selection.selectedIDs, Set(["b", "c", "d"]), "shift-click falls back to visible primaryID when anchorID is stale")
+
         expectEqual(
             LectureSidebarSelection.encodeDragIDs(["b", "d"]),
             "b\nd",

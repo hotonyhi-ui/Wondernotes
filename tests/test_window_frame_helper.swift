@@ -321,6 +321,52 @@ struct TestWindowFrameHelper {
             )
         }
 
+        // 13. Non-finite (NaN / Inf) inputs do not propagate NaN/Inf into returned NSRect or CGFloat
+        do {
+            let nanFrame = NSRect(x: CGFloat.nan, y: CGFloat.infinity, width: CGFloat.nan, height: -CGFloat.infinity)
+            let nanVisible = NSRect(x: CGFloat.nan, y: 25, width: 1440, height: CGFloat.infinity)
+            let r1 = WindowFrameHelper.clampedFrameForDrawerToggle(
+                currentFrame: nanFrame,
+                opening: true,
+                drawerWidth: .nan,
+                minCanvasWidth: .infinity,
+                visibleFrame: nanVisible
+            )
+            expectEqual(r1.origin.x.isFinite && r1.origin.y.isFinite && r1.width.isFinite && r1.height.isFinite, true,
+                        "clampedFrameForDrawerToggle sanitizes NaN/Inf inputs")
+
+            let r2 = WindowFrameHelper.clampedFrameForSideToggle(
+                currentFrame: nanFrame,
+                opening: false,
+                paneWidth: .nan,
+                otherOpenPaneWidth: .infinity,
+                minCanvasWidth: .nan,
+                visibleFrame: visible,
+                anchorRightEdge: true
+            )
+            expectEqual(r2.origin.x.isFinite && r2.origin.y.isFinite && r2.width.isFinite && r2.height.isFinite, true,
+                        "clampedFrameForSideToggle sanitizes NaN/Inf inputs")
+
+            let w1 = WindowFrameHelper.clampedDrawerWidth(
+                proposed: .nan,
+                windowWidth: .infinity,
+                minCanvasWidth: .nan,
+                minDrawerWidth: 220,
+                maxDrawerWidth: 640
+            )
+            expectEqual(w1.isFinite && w1 >= 220 && w1 <= 640, true, "clampedDrawerWidth sanitizes NaN/Inf inputs")
+
+            let w2 = WindowFrameHelper.clampedPaneWidth(
+                proposed: .infinity,
+                windowWidth: .nan,
+                otherOpenPaneWidth: .nan,
+                minCanvasWidth: .infinity,
+                minPaneWidth: 210,
+                maxPaneWidth: 380
+            )
+            expectEqual(w2.isFinite && w2 >= 210 && w2 <= 380, true, "clampedPaneWidth sanitizes NaN/Inf inputs")
+        }
+
         print("WindowFrameHelper tests: \(passed) passed, \(failed) failed")
         if failed > 0 {
             exit(1)
